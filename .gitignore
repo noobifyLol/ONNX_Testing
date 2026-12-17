@@ -18,3 +18,6 @@ vision_tracker/.venv/
 vision_tracker/models/*.onnx
 tessdata/
 *.part
+
+# app log
+logs/

@@ -82,9 +82,11 @@ public class PythonBridge implements AutoCloseable {
         try {
             process = pb.start();
         } catch (IOException e) {
+            AppLog.error("couldnt start python: " + String.join(" ", command), e);
             throw new IOException("Couldn't start Python (" + command.get(0) + "). Is Python installed? "
                     + e.getMessage(), e);
         }
+        AppLog.info("started helper: " + String.join(" ", command));
         running = true;
         recentTips.clear();
 
@@ -116,6 +118,7 @@ public class PythonBridge implements AutoCloseable {
             }
         } catch (IOException e) {
             if (running && p == process) {
+                AppLog.error("lost connection to helper", e);
                 listener.onMessage("Lost connection to the vision helper: " + e.getMessage(), true);
             }
         }
@@ -130,7 +133,7 @@ public class PythonBridge implements AutoCloseable {
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
-            listener.onMessage("Vision helper stopped" + code + ". See the console for details.", true);
+            listener.onMessage("Vision helper stopped" + code + ". Details in logs/pointandlearn.log", true);
         }
     }
 
@@ -139,7 +142,7 @@ public class PythonBridge implements AutoCloseable {
                 new InputStreamReader(p.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = err.readLine()) != null) {
-                System.err.println("[python] " + line);
+                AppLog.warn("[python] " + line); // python tracebacks end up here
             }
         } catch (IOException ignored) {
             // done
@@ -148,14 +151,14 @@ public class PythonBridge implements AutoCloseable {
 
     void handleLine(String line) {
         if (line.isEmpty() || line.charAt(0) != '{') {
-            System.err.println("[python stdout] " + line);
+            AppLog.warn("[python stdout, not json] " + line);
             return;
         }
         TrackerMessage msg;
         try {
             msg = gson.fromJson(line, TrackerMessage.class);
         } catch (JsonSyntaxException e) {
-            System.err.println("Skipping bad JSON line from helper: " + e.getMessage());
+            AppLog.warn("bad json from helper, skipped: " + e.getMessage());
             return;
         }
         if (msg == null || msg.type == null) {

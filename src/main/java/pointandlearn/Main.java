@@ -19,6 +19,17 @@ import java.util.List;
 public class Main {
 
     public static void main(String[] args) {
+        File projectDir = findProjectDir();
+        AppLog.init(projectDir.toPath().resolve("logs"));
+        AppLog.info("---- app start. java " + System.getProperty("java.version") + ", "
+                + System.getProperty("os.name") + ", project " + projectDir + ", args " + List.of(args));
+        // any crash anywhere (swing thread too) ends up in the log
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> AppLog.error("uncaught exception in " + t.getName(), e));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            AppLog.info("---- app closed");
+            AppLog.close();
+        }));
+
         SwingUtilities.invokeLater(() -> {
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
@@ -29,11 +40,13 @@ public class Main {
             Path dataDir = Path.of(System.getProperty("user.home"), ".pointandlearn");
             VocabNotebook notebook = new VocabNotebook(dataDir.resolve("notebook.dat"));
             if (!unlock(notebook)) {
+                AppLog.info("no notebook unlocked, quitting");
                 System.exit(0);
                 return;
             }
 
-            AppWindow window = new AppWindow(notebook, dataDir, findProjectDir(), List.of(args));
+            AppLog.info("notebook open, " + notebook.getEntries().size() + " words");
+            AppWindow window = new AppWindow(notebook, dataDir, projectDir, List.of(args));
             window.setVisible(true);
             window.startVision();
         });
@@ -51,6 +64,7 @@ public class Main {
                 notebook.save();
                 return true;
             } catch (Exception e) {
+                AppLog.error("couldnt create notebook", e);
                 JOptionPane.showMessageDialog(null, "Couldn't create the notebook: " + e.getMessage());
                 return false;
             }
@@ -71,6 +85,7 @@ public class Main {
                 notebook.open(password);
                 return true;
             } catch (VocabNotebook.WrongPasswordException e) {
+                AppLog.warn("wrong notebook password"); // never log the pw itself
                 Object[] options = {"Try again", "Start a new notebook", "Quit"};
                 int choice = JOptionPane.showOptionDialog(null,
                         "That password didn't unlock the notebook.", "Wrong password",
@@ -81,6 +96,7 @@ public class Main {
                     return false;
                 }
             } catch (IOException e) {
+                AppLog.error("couldnt read notebook", e);
                 JOptionPane.showMessageDialog(null, "Couldn't read the notebook: " + e.getMessage());
                 return startFresh(notebook);
             }
@@ -92,7 +108,9 @@ public class Main {
         try {
             Path file = notebook.getFile();
             Files.move(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
+            AppLog.info("old notebook moved to .bak, starting new one");
         } catch (IOException e) {
+            AppLog.error("couldnt move old notebook", e);
             JOptionPane.showMessageDialog(null, "Couldn't move the old notebook: " + e.getMessage());
             return false;
         }

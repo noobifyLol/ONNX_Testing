@@ -215,4 +215,18 @@ class CoreTest {
         m.handFound = true;
         assertEquals(200, bridge.toPointResult(m).x()); // queue cleared when hand lost
     }
+
+    // ------------------------------------------------------------- Log file
+
+    @Test
+    void logWritesToFileWithStackTrace(@TempDir Path dir) throws Exception {
+        AppLog.init(dir);
+        AppLog.info("hello log");
+        AppLog.error("it broke", new IllegalStateException("boom"));
+        AppLog.close();
+        String text = Files.readString(dir.resolve("pointandlearn.log"));
+        assertTrue(text.contains("INFO  [") && text.contains("hello log"));
+        assertTrue(text.contains("ERROR [") && text.contains("it broke"));
+        assertTrue(text.contains("IllegalStateException: boom")); // stack trace got written
+    }
 }

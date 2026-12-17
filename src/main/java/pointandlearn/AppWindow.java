@@ -131,6 +131,8 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         refreshTable();
         if (!textReader.isReady()) {
             setStatus("OCR data not found - run scripts/download_assets.py (see README).", true);
+        } else {
+            AppLog.info("ocr data: " + textReader.getDataPath());
         }
 
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
@@ -298,6 +300,16 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         });
         y = field(form, c, y, "", restart);
 
+        y = section(form, c, y, "Log file");
+        Path logFile = AppLog.getFile();
+        JLabel logLabel = new JLabel(logFile == null ? "(log file couldn't be opened)" : logFile.toAbsolutePath().toString());
+        logLabel.setForeground(Color.GRAY);
+        y = field(form, c, y, "Saved to", logLabel);
+        JButton openLogs = new JButton("Open log folder");
+        openLogs.setEnabled(logFile != null);
+        openLogs.addActionListener(e -> openLogFolder());
+        y = field(form, c, y, "", openLogs);
+
         c.gridy = y;
         c.weighty = 1;
         form.add(Box.createGlue(), c);
@@ -351,6 +363,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
             setStatus("Starting camera...", false);
         } catch (IOException e) {
             cameraPanel.setOverlayMessage("Camera helper didn't start");
+            AppLog.error("helper didnt start", e);
             setStatus(e.getMessage(), true);
         }
     }
@@ -375,6 +388,9 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     // reader thread not swing
     @Override
     public void onMessage(String message, boolean error) {
+        if (!error) {
+            AppLog.info("[helper] " + message); // errors get logged by setStatus
+        }
         SwingUtilities.invokeLater(() -> {
             setStatus(message, error);
             if (error && !bridge.isRunning()) {
@@ -397,6 +413,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
 
     @Override
     public void onSelectionFinished(Rectangle box, BufferedImage crop) {
+        AppLog.info("selection box " + box.x + "," + box.y + " " + box.width + "x" + box.height);
         showCropPreview(crop);
         setStatus("Reading text...", false);
         ocrWorker.submit(() -> {
@@ -404,6 +421,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
                 List<String> words = textReader.readWords(crop);
                 SwingUtilities.invokeLater(() -> handleWords(words));
             } catch (Exception e) {
+                AppLog.error("ocr failed", e);
                 SwingUtilities.invokeLater(() -> {
                     selection.finishProcessing();
                     showError("Couldn't read text: " + e.getMessage());
@@ -423,6 +441,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     }
 
     private void handleWords(List<String> words) {
+        AppLog.info("ocr words: " + words);
         selection.finishProcessing();
         if (words.isEmpty()) {
             showError("No text found in that area. Hold the text closer, with good light, and try again.");
@@ -482,6 +501,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         lookupWorker.submit(() -> {
             try {
                 DictionaryClient.Definition d = dictionary.lookup(word);
+                AppLog.info("looked up \"" + word + "\" -> " + d.word() + " (" + d.partOfSpeech() + ")");
                 SwingUtilities.invokeLater(() -> showDefinition(d));
             } catch (DictionaryClient.LookupException e) {
                 SwingUtilities.invokeLater(() -> {
@@ -663,6 +683,9 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     // =================================================================== helpers
 
     private void setStatus(String text, boolean error) {
+        if (error) {
+            AppLog.warn(text); // every error the user sees goes in the log too
+        }
         statusLabel.setText("<html><div style='width:300px'>" + escapeHtml(text) + "</div></html>");
         statusLabel.setForeground(error ? ERROR_COLOR : OK_COLOR);
     }
@@ -688,7 +711,17 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         };
     }
 
+    private void openLogFolder() {
+        try {
+            java.awt.Desktop.getDesktop().open(AppLog.getFile().toAbsolutePath().getParent().toFile());
+        } catch (Exception e) {
+            AppLog.error("couldnt open log folder", e);
+            JOptionPane.showMessageDialog(this, "Log is at:\n" + AppLog.getFile().toAbsolutePath());
+        }
+    }
+
     private void shutdown() {
+        AppLog.info("window closed");
         selection.cancel();
         bridge.close();
         ocrWorker.shutdownNow();

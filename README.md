@@ -119,6 +119,7 @@ The preview is not mirrored, because mirrored text can't be read by OCR.
 | `VocabEntry` | One saved word (word, definition, date) |
 | `VocabNotebook` | `ArrayList<VocabEntry>`, encrypted file save/load, CSV export |
 | `Cipher` | Caesar cipher from class, extended to a 256-symbol Vigenère cipher |
+| `AppLog` | Writes errors, crashes and Python's error output to `logs/pointandlearn.log` |
 
 ### The JSON line protocol
 
@@ -182,13 +183,14 @@ dictionary JSON parsing and the smoothing queue.
 
 ```
 build.gradle, settings.gradle, gradlew   Gradle build (Java 21)
-src/main/java/pointandlearn/             the 11 Java classes
+src/main/java/pointandlearn/             the Java classes
 src/test/java/pointandlearn/             unit tests
 vision_tracker/app.py                    Python hand tracker
 vision_tracker/requirements.txt
 vision_tracker/models/                   ONNX models (downloaded, not committed)
 tessdata/                                eng.traineddata (downloaded, not committed)
 scripts/setup.ps1, download_assets.py    one-time setup
+logs/pointandlearn.log                   app log (made when the app runs, not committed)
 docs/PROBLEMS.md                         problems we ran into and how we fixed them
 ```
 
@@ -202,6 +204,14 @@ docs/PROBLEMS.md                         problems we ran into and how we fixed t
 | "OCR data not found" | `tessdata/eng.traineddata` is missing: run `python scripts/download_assets.py` |
 | "No text found" | More light, bring the text closer, circle a slightly bigger area |
 | "No internet connection" | The dictionary needs internet. Words already looked up this session still work (cached) |
+
+### Log file
+
+Everything that goes wrong is also written to **`logs/pointandlearn.log`** in the project
+folder: every error shown in the app, Python's error output and crashes (with the full
+stack trace), plus what was selected, read and looked up. Settings → **Open log folder**
+opens it. When the file passes 1 MB the old one is kept as `pointandlearn.log.old`.
+Passwords are never logged. If something breaks on another computer, bring this file back.
 
 See [docs/PROBLEMS.md](docs/PROBLEMS.md) for the bugs we hit while building this.
 

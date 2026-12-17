@@ -152,7 +152,24 @@ camera privacy was already Allow so not permissions
 
 why: this pc has no webcam
 
-status: open. app handles it ("Could not open camera 0" in sidebar) no crash. need to test on laptop w/ `.\gradlew run` (or `--args="--camera 1"`) and check skeleton lines up w/ real hand
+status: open. app handles it ("Could not open camera 0" in sidebar) no crash. need to test on laptop w/ `.\gradlew run` (or `--args="--camera 1"`) and check skeleton lines up w/ real hand. if it breaks bring back logs/pointandlearn.log
+
+---
+
+## 12/17/26 - errors only showed in the terminal
+
+testing on the laptop means no claude there, and errors only went to the sidebar + console so theyd be gone once the window closes
+
+fix: added AppLog. writes to logs/pointandlearn.log w/ time + level + thread:
+- every error the user sees (setStatus) 
+- python stderr incl tracebacks, helper start cmd + exit code
+- ocr/save/notebook exceptions w/ full stack trace
+- uncaught exceptions anywhere (default handler)
+- what got selected, read, looked up so we can see what happened before the error
+
+never logs passwords. over 1mb -> moved to .old. settings tab has open log folder button
+
+tested: unit test checks lines + stack trace end up in the file
 
 ---
 
@@ -166,4 +183,5 @@ error:
 why:
 fix:
 tested:
+log: (paste the lines from logs/pointandlearn.log)
 ```
