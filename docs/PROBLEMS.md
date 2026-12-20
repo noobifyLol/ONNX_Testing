@@ -134,7 +134,7 @@ ocr same day: tess4j worked w/ just tessdata/eng.traineddata. got "serendipity" 
 
 ---
 
-## 12/17/26 - no webcam on build pc (OPEN)
+## 12/17/26 - no webcam on build pc (FIXED 12/18/26)
 
 live test died before tracking:
 
@@ -154,6 +154,15 @@ why: this pc has no webcam
 
 status: open. app handles it ("Could not open camera 0" in sidebar) no crash. need to test on laptop w/ `.\gradlew run` (or `--args="--camera 1"`) and check skeleton lines up w/ real hand. if it breaks bring back logs/pointandlearn.log
 
+update 12/18/26: fixed, tested on laptop (HP Wide Vision HD Camera = camera 0). helper started, camera + both hand models loaded, tracking drew selection boxes from the fingertip:
+
+```
+2026-12-18 18:16:22.455 INFO  [python-stdout] [helper] Camera and hand models ready
+2026-12-18 18:16:34.091 INFO  [AWT-EventQueue-0] selection box 212,156 79x76
+```
+
+the problems from that test are their own entries below (12/18/26)
+
 ---
 
 ## 12/17/26 - errors only showed in the terminal
@@ -170,6 +179,277 @@ fix: added AppLog. writes to logs/pointandlearn.log w/ time + level + thread:
 never logs passwords. over 1mb -> moved to .old. settings tab has open log folder button
 
 tested: unit test checks lines + stack trace end up in the file
+
+---
+
+## 12/18/26 - laptop build: release version 21 not supported
+
+what happened: `.\gradlew run` on the laptop failed at compileJava
+
+error:
+```
+Execution failed for task ':compileJava'.
+> Java compilation initialization error
+    error: release version 21 not supported
+```
+
+why: laptop has jdk-17 and jdk-21. gradle compiles with whatever java started gradle, and in that terminal it was 17. `options.release = 21` only says what to target, it doesnt pick the jdk
+
+fix: java toolchain in build.gradle (`languageVersion = JavaLanguageVersion.of(21)`) so gradle finds jdk 21 by itself for compile, test and run. foojay resolver plugin in settings.gradle downloads jdk 21 if a pc doesnt have one
+
+tested: JAVA_HOME = jdk-17 -> compileJava + test pass, `gradlew run` log says `java 21.0.11`
+
+---
+
+## 12/18/26 - app doesnt work for visually impaired users (MOSTLY FIXED 12/20/26)
+
+what happened: first real camera test on the laptop. camera + tracking work but the way you use the app doesnt fit the people its for. imagine you cant see the screen:
+
+- **no voice control.** want to say "start" to start the countdown and "end" when done circling the word. right now the countdown only starts from the Select button or the fist -> open hand gesture, and drawing always stops after a fixed 3 s timer, so the user doesnt choose when it starts or ends
+- **nothing is read out loud.** the words ocr found, the countdown, the definition and every error message only show on screen
+- **looking up words doesnt work for them.** if ocr finds more than 1 word they show up as buttons and you have to click the right one. a blind user cant see or click them so the lookup never happens. 1 word gets looked up by itself but the definition is still only on screen
+
+error: no crash, its missing features. checked the code: theres no speech recognition, text to speech, mic or audio code anywhere in src/ or vision_tracker/app.py
+
+why: app was built for someone who can see the preview. SelectionController is IDLE -> COUNTDOWN -> DRAWING -> PROCESSING, started by button/gesture, DRAWING ends on `drawingSeconds` (3). AppWindow.handleWords() shows buttons when words.size() > 1 and only looks up by itself when its exactly 1
+
+log: the lookup only ran after the "BIG" button got clicked (20 s after ocr). the api works, you just cant reach it without seeing the screen. also the first meaning shown for "big" was a noun:
+```
+2026-12-18 18:18:22.226 INFO  [AWT-EventQueue-0] ocr words: [BIG, WORDS, oa, Osh]
+2026-12-18 18:18:42.204 INFO  [lookup] looked up "big" -> big (noun)
+```
+
+fix: not done yet. ideas:
+- listen for "start" / "end" (offline speech like vosk in the python helper so its not sending audio online, or windows speech recognition). "start" -> countdown, "end" -> stop DRAWING and crop, instead of the 3 s timer
+- read out loud with text to speech (windows SAPI / System.Speech, or pyttsx3 in python): countdown numbers or beeps, "reading", the word, the definition, errors like "no text found"
+- several words: read them out 1 by 1 and let the user say the one they want (or "next"/"yes"), or pick the word closest to the fingertip by itself
+- spoken commands for the rest too: "save", "again", "repeat"
+
+tested: not yet
+
+update 12/20/26, built:
+- **voice commands.** new `voice/voice_helper.ps1` uses the speech built into windows (System.Speech: Microsoft Speech Recognizer 8.0 + the David/Zira voices). offline, nothing to download. `VoiceBridge.java` starts it like PythonBridge starts app.py (json lines out, commands in). words: start, end (or done / finish), one-nine, save, repeat, cancel, help
+- **"start" / "end".** "start" -> 3 2 1 countdown (said out loud) -> "go" -> point or circle -> "end" crops + reads it right away. with voice on, drawing waits for "end" instead of the 3 s timer (max 20 s in case "end" never gets heard)
+- **read out loud.** countdown, "reading", the word + part of speech + definition + example, every error message, the welcome + "help". "repeat" says the last thing again
+- **looking up w/o the screen.** more than 1 word -> read out numbered ("1, big. 2, words.") and you say the number. buttons got the same numbers. pointing (see the 12/20 drawing entry) picks the word by your finger by itself, so no choosing at all
+- **settings tab > voice:** voice commands on/off, read out loud on/off, ignore other talking on/off, speaking speed. all on by default bc someone who cant see the screen cant find the setting
+- sidebar shows "Voice: listening ||||" (mic level) + the last word it heard, so a sighted helper can see if the mic works
+
+tested 12/20/26 (no human voice yet, see the "end" heard as "and" entry): recognizer tested w/ wav files the windows voices spoke, run thru the real VoiceBridge + VoiceCommands. live: mic + speakers open, helper quits in 31 ms when java closes. 28 unit tests pass
+
+still open: test w/ a real voice on the laptop mic. it cant hear you while its talking (on purpose so it doesnt hear itself), so wait for it to finish
+
+---
+
+## 12/18/26 - ocr found no text 3 times in a row (OPEN)
+
+what happened: circled words 3 times, ocr came back empty every time
+
+error: `No text found in that area. Hold the text closer, with good light, and try again.`
+
+why (best guess, not proven): the boxes were tiny, about 80x80 px out of a 640x480 frame. at 640x480 a normal printed word is only a few pixels tall, too small/blurry for tesseract even after the 2x scale. finger or hand inside the box can cover letters too. the 4th try worked when the box was bigger (129x227) and the text was BIG WORDS
+
+log:
+```
+2026-12-18 18:16:34.091 INFO  [AWT-EventQueue-0] selection box 212,156 79x76
+2026-12-18 18:16:34.995 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-18 18:16:46.541 INFO  [AWT-EventQueue-0] selection box 236,117 75x109
+2026-12-18 18:16:46.653 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-18 18:16:54.845 INFO  [AWT-EventQueue-0] selection box 154,95 196x125
+2026-12-18 18:16:54.937 INFO  [AWT-EventQueue-0] ocr words: []
+```
+
+fix: not done yet. ideas: run the camera at 1280x720 (`--args="--width 1280 --height 720"`, try it first), more padding than 10 px around the trail, wait for the hand to leave before cropping. for blind users circling exactly is hard anyway, so reading the word right above the fingertip might work better
+
+tested: not yet
+
+---
+
+## 12/18/26 - ocr picks up junk words (OPEN)
+
+what happened: page said BIG WORDS, ocr also gave "oa" and "Osh"
+
+error: `ocr words: [BIG, WORDS, oa, Osh]`
+
+why: TextReader.clean() keeps any 2+ letter word, so smudges, edges or a finger that tesseract reads as letters turn into "words". with voice this gets worse bc the user would have to hear the junk read out too
+
+fix: not done yet. ideas: use tesseract's word confidence and drop low ones, or drop words the dictionary doesnt know
+
+tested: not yet
+
+---
+
+## 12/18/26 - "no hand was seen while drawing" (OPEN)
+
+what happened: 1 try had no trail at all
+
+error: `No hand was seen while drawing. Keep your hand in view and point with one finger.`
+
+why (guess): hand was out of frame or the tracker lost it during the 3 s, and theres no warning until the time is up. someone who cant see the preview cant tell the hand is out of view
+
+log:
+```
+2026-12-18 18:17:25.499 WARN  [AWT-EventQueue-0] No hand was seen while drawing. Keep your hand in view and point with one finger.
+```
+
+fix: not done yet. ideas: beep/say "hand found" / "hand lost" while drawing, dont start the drawing timer until a hand is seen
+
+tested: not yet
+
+---
+
+## 12/18/26 - test run started on java 17, not through gradle
+
+what happened: the test at 18:15 says java 17.0.16 in the log. `.\gradlew run` gives java 21.0.11 (the 18:05 line) after the toolchain fix, so the 18:15 copy was started some other way, probably the IDE run button (theres an IDE `bin/` output folder). it still ran ok
+
+log:
+```
+2026-12-18 18:05:34.719 INFO  [main] ---- app start. java 21.0.11, Windows 11, ...
+2026-12-18 18:15:56.535 INFO  [main] ---- app start. java 17.0.16, Windows 11, ...
+```
+
+why: the toolchain fix only covers gradle. the IDE uses its own JDK setting (17 on the laptop)
+
+also: the 18:05 gradle copy was still open at the password box while the 18:15 copy ran (no "notebook open" line for it). 2 copies at once both write to the same log, and if both got past the password they would both try to use the webcam. check theres only 1 window open before testing
+
+fix: test with `.\gradlew run`, or set the IDE's java to jdk-21
+
+tested: n/a
+
+---
+
+## 12/20/26 - 2nd laptop test: logo "Miami" not read, nothing read out, box hard to draw, hand missed
+
+what happened: tested on the laptop again. circled the "Miami" logo on a hoodie. the app read nothing, nothing was said out loud, drawing a circle around a word is hard, and sometimes the hand model doesnt see the hand
+
+screenshot (saved as [docs/images/2026-12-20-miami-logo-not-read.png](images/2026-12-20-miami-logo-not-read.png)):
+
+![Miami logo circled but not read](images/2026-12-20-miami-logo-not-read.png)
+
+the yellow trail went around the logo fine and the green box covered it. the "what the camera read" preview shows the crop: the logo + part of the hand + lots of hoodie. room is backlit (bright window on the right)
+
+log (4 tries, 3 empty, 1 junk, 1 no hand):
+```
+2026-12-20 11:46:31.316 INFO  [main] ---- app start. java 17.0.16, Windows 11, ...
+2026-12-20 11:46:59.431 INFO  [AWT-EventQueue-0] selection box 218,272 290x146
+2026-12-20 11:47:00.062 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-20 11:47:09.791 INFO  [AWT-EventQueue-0] selection box 429,308 61x53
+2026-12-20 11:47:09.886 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-20 11:47:22.204 INFO  [AWT-EventQueue-0] selection box 400,274 125x118
+2026-12-20 11:47:22.348 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-20 11:47:33.234 INFO  [AWT-EventQueue-0] selection box 296,286 180x165
+2026-12-20 11:47:33.427 INFO  [AWT-EventQueue-0] ocr words: [FT, ins]
+2026-12-20 11:49:56.186 WARN  [AWT-EventQueue-0] No hand was seen while drawing. Keep your hand in view and point with one finger.
+```
+
+the 4 problems are split into the entries below
+
+---
+
+## 12/20/26 - cursive logo ("Miami") cant be read (OPEN, limit of tesseract)
+
+error: `No text found in that area.` / junk words (`FT`, `ins`)
+
+why: tesseract is trained on printed text. "Miami" is a cursive script logo, white on a dark patch, small (~70x25 px in the real 640x480 frame). tested on the screenshot itself w/ a scratch program, 12 settings each (page seg mode 6 / 11 / 7, 2x / 3x bigger, normal / inverted colors):
+
+| image | best result |
+|---|---|
+| green box as on screen (290x265) | `2` or `(2)`, no letters |
+| green box at real size (180x165) | `(\|`, `qe)`, `(2)` |
+| just the logo patch (140x90) | `oe)` at 31% confidence |
+| printed "Serendipity is a happy accident" | all 5 words, 82-97% |
+| tiny printed "The quick brown fox jumps" | all 5 words |
+| white on black "BIG WORDS" | both words, 95% |
+
+so its the lettering, not the circle or the light. printed text (books, worksheets, signs w/ normal fonts) works
+
+fix: cant really fix w/ tesseract. did: the "no words" message now says "printed text works best, logos and handwriting are hard to read" (and says it out loud), and junk like `FT` `ins` gets dropped by confidence (next entry). idea for later: a scene text ocr model (like PaddleOCR / RapidOCR, runs on onnxruntime which the python helper already has), those are trained on photos of signs + logos. even those struggle w/ cursive tho
+
+tested: scratch program above. `ocrReadsPrintedWordWithBoxes` unit test checks printed text still works after the changes
+
+---
+
+## 12/20/26 - ocr junk words + only found text in 1 of the 2 ways (FIXED)
+
+what happened: junk words came back again (`FT`, `ins` on 12/20, `oa`, `Osh` on 12/18). w/ voice they would get read out too
+
+why: TextReader kept any 2+ letter word no matter how unsure tesseract was. also only tried page seg mode 6 (1 block of text), which misses words scattered in a busy camera picture
+
+fix: TextReader now uses tess4j `getWords()` which gives each word's confidence + box
+- drop words under 55% confidence, 1-2 letter words need 75%
+- if mode 6 finds nothing, try mode 11 (sparse text)
+- the boxes are used to pick the word by your finger when pointing
+
+tested: `lowConfidenceJunkIsDropped` (BIG 96 + WORDS 96 kept, oa 40 + Osh 45 dropped), `ocrReadsPrintedWordWithBoxes` reads "happy serendipity" w/ the right boxes
+
+---
+
+## 12/20/26 - drawing a box around a word is hard (FIXED)
+
+what happened: circling a word w/ your fingertip in the air is hard to do neatly, and for someone who cant see the screen its basically impossible
+
+why: the only way to select was a trail around the word. a small trail = "That selection was too small" error
+
+fix: **pointing.** if your finger barely moves while selecting (trail under 60x60 px), it counts as pointing: the app reads a 300x125 px strip just above your fingertip (the word is above your finger, so your hand isnt in the crop), then picks the word closest to the fingertip by itself (words under the finger count double, bc people point just under a word). circling still works like before. so now: say "start", point just under the word, say "end"
+
+tested: `pointingBoxIsAboveTheFingertipAndClamped`, `fingertipIsAverageOfLastPoints`, `pointedWordIsTheOneJustAboveTheFinger`. needs a real try on the laptop
+
+---
+
+## 12/20/26 - hand model sometimes doesnt see the hand (PARTLY FIXED)
+
+what happened: "No hand was seen while drawing" again on 12/20, and the tracker loses the hand at times. you only find out after the time is up, and if you cant see the screen you never know why
+
+why (guess): backlit room (bright window behind) makes the hand dark, and the palm detector only takes hands over 60% sure. hand at the edge or turned sideways also gets missed
+
+fix: **beeps.** during the countdown and drawing a high rising beep = camera found your hand, low falling beep = lost it (after 0.6 s gone so 1 missed frame doesnt beep). beeps not words so they dont block voice commands. "help" explains them. didnt change the hand model itself
+
+idea for later: brighten dark frames before palm detection, or lower the palm threshold a bit (test for false hands)
+
+tested: `beepsAreSixteenBitMono`. needs a real try
+
+---
+
+## 12/20/26 - windows speech hears a lone "end" as "and" (FIXED)
+
+what happened: tested the recognizer w/o a human: had the windows voices say the commands into a wav file and fed it to the helper (`-InputWav`). most words came back right (88-99% sure) but "end" came back as `And` (David voice) or `N` (Zira voice)
+
+why: the helper runs 2 grammars: the command words, and dictation (anything). dictation is there so sentences dont set off commands. but a short word like "end" said alone sounds like "and" to dictation. w/o dictation every command is heard but sentences cause fake commands:
+
+| said | commands only | commands + dictation |
+|---|---|---|
+| end | end 0.95 | And 0.73 (dictation) |
+| hello | **help 0.91** (wrong) | hello (ignored) |
+| I want to start the movie tonight | **one, start, nine** (wrong) | whole sentence (ignored) |
+| save it for the end of class | **save, end** (wrong) | whole sentence (ignored) |
+
+changing the dictation weight or grammar priority didnt change anything
+
+fix: keep dictation, but if the WHOLE thing dictation heard is "and" / "an" / "n" it counts as "end" (same for "2" -> two, "to" -> two, "for" -> four...). "done" also works as end. setting "ignore other talking" turns dictation off for quiet rooms
+
+tested: wav results thru VoiceBridge + VoiceCommands, all David commands right, all sentences ignored. unit tests `voiceCommandsFromDictationOnlyWhenWholeUtterance`. Zira's recorded voice still loses "start" + "two", real voices are different so needs a real try
+
+---
+
+## 12/20/26 - voice helper took 6 s to quit
+
+what happened: closing the app had to kill the voice helper after waiting 1.5 s
+
+why: the helper saw stdin close in 4 ms, but windows speech took ~6 s to clean up (cancel listening, dispose, exit)
+
+fix: when stdin closes the helper flushes its output and ends its own process. the os lets go of the mic + speakers anyway
+
+tested: closed in 31 ms (was 1514 ms)
+
+---
+
+## 12/20/26 - "Unable to establish loopback connection" running gradle from claude's shell
+
+what happened: `gradlew` failed right away when claude ran it in its own sandboxed shell: `java.io.IOException: Unable to establish loopback connection`
+
+why: gradle talks to its daemon over a local socket and that sandbox blocks sockets. not a bug in the project, `gradlew` works in a normal terminal
+
+fix: ran gradle in a normal terminal tab instead
 
 ---
 

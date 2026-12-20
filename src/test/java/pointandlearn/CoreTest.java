@@ -17,7 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class CoreTest {
 
@@ -214,6 +216,146 @@ class CoreTest {
         assertFalse(bridge.toPointResult(m).holding());
         m.handFound = true;
         assertEquals(200, bridge.toPointResult(m).x()); // queue cleared when hand lost
+    }
+
+    // ------------------------------------------------------------- Voice
+
+    @Test
+    void voiceCommandsFromCommandGrammar() {
+        assertEquals(VoiceCommands.Action.START, VoiceCommands.parse("start", 0.93, "commands").action());
+        assertEquals(VoiceCommands.Action.END, VoiceCommands.parse("done", 0.90, "commands").action());
+        VoiceCommands.Command two = VoiceCommands.parse("two", 0.94, "commands");
+        assertEquals(VoiceCommands.Action.CHOOSE, two.action());
+        assertEquals(2, two.number());
+        assertNull(VoiceCommands.parse("start", 0.40, "commands")); // not sure enough
+    }
+
+    @Test
+    void voiceCommandsFromDictationOnlyWhenWholeUtterance() {
+        // windows hears a lone "end" as "And" or "N" (from the 12/20 wav tests)
+        assertEquals(VoiceCommands.Action.END, VoiceCommands.parse("And", 0.73, "dictation").action());
+        assertEquals(VoiceCommands.Action.END, VoiceCommands.parse("N", 0.90, "dictation").action());
+        assertEquals(3, VoiceCommands.parse("3", 0.8, "dictation").number());
+        assertNull(VoiceCommands.parse("I want to start the movie tonight", 0.92, "dictation"));
+        assertNull(VoiceCommands.parse("save it for the end of class", 0.84, "dictation"));
+        assertNull(VoiceCommands.parse("hello", 0.94, "dictation")); // not "help"
+        assertNull(VoiceCommands.parse("and", 0.20, "dictation"));
+    }
+
+    @Test
+    void vocabularyHasCommandsAndNumbers() {
+        List<String> words = List.of(VoiceCommands.vocabulary().split(","));
+        assertTrue(words.containsAll(List.of("start", "end", "done", "save", "repeat", "cancel", "help", "one", "nine")));
+        assertFalse(words.contains("ten"));
+    }
+
+    @Test
+    void narrationNumbersTheChoices() {
+        String said = Narration.choices(List.of("BIG", "words", "hello"));
+        assertEquals("I found 3 words. 1, big. 2, words. 3, hello. Say the number of the word you want.", said);
+        String def = Narration.definition(new DictionaryClient.Definition("big", "", "adjective",
+                "Of great size", "a big house", ""), false);
+        assertEquals("big. adjective. Of great size. For example: a big house. "
+                + "Say save to keep it, or repeat to hear it again.", def);
+    }
+
+    @Test
+    void voiceBridgeReadsHelperLines() {
+        List<String> got = new ArrayList<>();
+        VoiceBridge bridge = new VoiceBridge(new java.io.File("."), new VoiceBridge.Listener() {
+            @Override
+            public void onVoiceReady(boolean listening, boolean speaking, String recognizer, String voice) {
+                got.add("ready " + listening + " " + voice);
+            }
+
+            @Override
+            public void onHeard(String text, double confidence, String grammar, boolean whileSpeaking) {
+                got.add(text + " " + confidence + " " + grammar + " " + whileSpeaking);
+            }
+
+            @Override
+            public void onMicLevel(int level) {
+                got.add("level " + level);
+            }
+
+            @Override
+            public void onVoiceMessage(String message, boolean error) {
+                got.add((error ? "error " : "status ") + message);
+            }
+        });
+        bridge.handleLine("{\"type\":\"ready\",\"listening\":true,\"speaking\":true,\"recognizer\":\"x\",\"voice\":\"David\"}");
+        bridge.handleLine("{\"type\":\"heard\",\"text\":\"start\",\"confidence\":0.97,\"grammar\":\"commands\",\"while_speaking\":false}");
+        bridge.handleLine("{\"type\":\"level\",\"value\":42}");
+        bridge.handleLine("{\"type\":\"error\",\"message\":\"no mic\"}");
+        bridge.handleLine("not json");
+        assertEquals(List.of("ready true David", "start 0.97 commands false", "level 42", "error no mic"), got);
+        assertEquals("one two three", VoiceBridge.oneLine("one\r\ntwo\tthree "));
+    }
+
+    @Test
+    void beepsAreSixteenBitMono() {
+        assertEquals(2 * 2 * 441, Sounds.tones(10, 660, 990).length); // 2 tones, 10 ms, 2 bytes per sample
+    }
+
+    // ------------------------------------------------------------- Pointing + OCR words
+
+    @Test
+    void pointingBoxIsAboveTheFingertipAndClamped() {
+        assertEquals(new Rectangle(170, 130, 300, 125),
+                SelectionController.pointingBox(new Point(320, 240), 640, 480));
+        Rectangle edge = SelectionController.pointingBox(new Point(10, 50), 640, 480);
+        assertEquals(0, edge.x);
+        assertEquals(0, edge.y);
+        assertEquals(160, edge.width);
+        assertEquals(65, edge.height);
+    }
+
+    @Test
+    void fingertipIsAverageOfLastPoints() {
+        List<Point> trail = List.of(new Point(0, 0), new Point(100, 100), new Point(110, 90), new Point(90, 110));
+        assertEquals(new Point(100, 100), SelectionController.averageOfLast(trail, 3));
+    }
+
+    @Test
+    void lowConfidenceJunkIsDropped() {
+        List<TextReader.WordBox> raw = List.of(
+                new TextReader.WordBox("BIG", new Rectangle(0, 0, 30, 15), 96),
+                new TextReader.WordBox("WORDS,", new Rectangle(40, 0, 60, 15), 96),
+                new TextReader.WordBox("oa", new Rectangle(0, 30, 10, 10), 40),   // 12/18 junk
+                new TextReader.WordBox("Osh", new Rectangle(20, 30, 20, 10), 45),
+                new TextReader.WordBox("is", new Rectangle(50, 30, 10, 10), 82),
+                new TextReader.WordBox("big", new Rectangle(70, 30, 20, 10), 90)); // dupe
+        List<String> kept = TextReader.filterWords(raw).stream().map(TextReader.WordBox::text).toList();
+        assertEquals(List.of("BIG", "WORDS", "is"), kept);
+    }
+
+    @Test
+    void pointedWordIsTheOneJustAboveTheFinger() {
+        List<TextReader.WordBox> words = List.of(
+                new TextReader.WordBox("left", new Rectangle(0, 0, 40, 15), 90),
+                new TextReader.WordBox("target", new Rectangle(60, 10, 50, 15), 90),   // ends 5 px above finger
+                new TextReader.WordBox("below", new Rectangle(60, 40, 50, 15), 90));   // starts 10 px below
+        assertEquals("target", TextReader.nearestWord(words, new Point(80, 30)).text());
+    }
+
+    @Test
+    void ocrReadsPrintedWordWithBoxes() throws Exception {
+        TextReader reader = new TextReader();
+        assumeTrue(reader.isReady(), "tessdata/eng.traineddata not downloaded");
+        java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(260, 50, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D g = img.createGraphics();
+        g.setColor(java.awt.Color.WHITE);
+        g.fillRect(0, 0, 260, 50);
+        g.setColor(java.awt.Color.BLACK);
+        g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        g.setFont(new java.awt.Font("Serif", java.awt.Font.PLAIN, 22));
+        g.drawString("happy serendipity", 10, 32);
+        g.dispose();
+        List<TextReader.WordBox> words = reader.readWordBoxes(img);
+        assertEquals(List.of("happy", "serendipity"), words.stream().map(TextReader.WordBox::text).toList());
+        // box is in crop px (not the 2x image): "serendipity" is right of "happy"
+        assertTrue(words.get(1).box().x > words.get(0).box().x + words.get(0).box().width - 2);
+        assertTrue(words.get(1).box().x + words.get(1).box().width <= 260);
     }
 
     // ------------------------------------------------------------- Log file

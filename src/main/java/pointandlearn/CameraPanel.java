@@ -154,7 +154,9 @@ public class CameraPanel extends JPanel {
                 drawBanner(g, "Get ready to point at a word...");
             }
             case DRAWING -> {
-                drawBanner(g, "Circle or underline the word with your fingertip");
+                drawBanner(g, selection.isWaitingForEnd()
+                        ? "Point just under the word (or circle it), then say \"end\""
+                        : "Point just under the word, or circle it");
                 int barWidth = (int) (getWidth() * (1 - selection.getDrawingProgress()));
                 g.setColor(TRAIL);
                 g.fillRect(0, getHeight() - 8, barWidth, 8);
