@@ -265,7 +265,7 @@ fix: not done yet. ideas: run the camera at 1280x720 (`--args="--width 1280 --he
 
 tested: not yet
 
-update 12/20/26: camera now runs at 1280x720 and ocr evens out the light first, see "circling + pointing found nothing". still needs a try w/ a real page
+update 12/20/26: camera now runs at 1280x720 and ocr evens out the light first, see "circling + pointing found nothing". worked w/ a real page on the laptop (4th test)
 
 ---
 
@@ -498,9 +498,15 @@ error: `[voice] mic signal: NoSignal`
 
 why: asked windows for its default recording device: `Headset Microphone (Oculus Virtual Audio Device)`, the virtual mic the Oculus / Meta Quest app adds. it sends silence when no headset is on. System.Speech can only listen to windows' default mic (`SetInputToDefaultAudioDevice`), so it listened to a dead one. the real mic is `Microphone Array (Intel® Smart Sound Technology for Digital Microphones)`. the app only logged the problem, it never told the user
 
-fix:
-- voice_helper.ps1 gets the default mic's name from windows. if it looks virtual (oculus, virtual, vb-audio, cable output, voicemeeter, steam streaming) it records the best real mic itself w/ the winmm waveIn api (laptop mic arrays first) and hands that sound to the recognizer as a stream (`SetInputToAudioStream`, 16 kHz 16-bit mono). a real default mic is used like before
-- windows sends no level events for a stream, so the helper works out the loudness itself and the "Voice: listening ||||" bars still move. the sidebar shows which mic it uses
+fix: the voice helper (voice/voice_helper.ps1) now picks the mic itself instead of trusting windows' default. how it works, step by step:
+1. **ask windows which mic is the default.** the helper uses windows' Core Audio api (`IMMDeviceEnumerator.GetDefaultAudioEndpoint`, the same list the sound settings page shows) and reads the device's name
+2. **check if the name looks fake.** names w/ oculus, virtual, vb-audio, cable output, voicemeeter or steam streaming are virtual devices made by other apps. a normal name = use windows' default mic like before
+3. **find a real mic.** the old windows recording api (winmm `waveIn`) lists every recording device. each one gets points: "array" in the name 3 (laptop built-in mics are "Microphone Array"), "mic" 2, anything else 1, virtual ones are skipped. highest wins
+4. **record it ourselves.** the helper opens that mic at 16 kHz, 16-bit, mono (what the speech recognizer wants) w/ 8 buffers of 100 ms. a background thread takes each full buffer and puts it in a queue
+5. **feed it to the recognizer as a stream.** System.Speech can only open the default mic by itself, but it can also listen to a "stream" (normally a sound file). `PlvMicStream` is a stream whose Read() waits for the next buffer from the queue, so the recognizer listens to the real mic live (`SetInputToAudioStream`)
+6. **mic bars.** windows sends no level events for a stream, so the helper works out the loudness from the samples itself (RMS -> decibels -> 0 to 100) and the "Voice: listening ||||" bars still move. the sidebar shows which mic it uses
+
+also:
 - `POINTLEARN_MIC` env var to force one: "default" or part of a mic name
 - if windows still says NoSignal: sidebar says the mic sends no sound, and the app says once "The microphone is not picking up any sound. Use the space bar to start and end instead."
 - settings > voice > "Windows sound settings" opens windows' page for picking the mic
@@ -512,6 +518,8 @@ tested 12/20/26: the helper picks the right mic:
 ```
 sound arrives now (TooSoft / TooNoisy instead of NoSignal, level 0 in silence, 9-16 for room noise). tried having the laptop say "start", "end", "help" out loud into its own mic: came back as "Or" + junk and the level stayed ~0 while it talked. laptop mic arrays cancel the laptop's own speaker sound (echo cancelling, so callers dont hear themselves), so that test cant check recognition. **still needs a real voice**
 
+tested on the laptop 12/20/26 (4th test, see that entry): picked the Intel mic by itself, no more NoSignal, and it heard sound (it even picked up bits of its own voice, which it ignores on purpose). start/end were done w/ the space bar / button in that run, so a spoken "start" still isnt in a log
+
 ---
 
 ## 12/20/26 - start/end only worked by voice (FIXED)
@@ -520,7 +528,14 @@ what happened: w/ voice not working there was no way to choose when it starts an
 
 fix: big colored button at the top of the sidebar: green "Start (space bar)" -> orange "Get ready... 3" -> red "End (space bar)" -> gray "Reading...". **the space bar does the same from anywhere on the camera tab** (not while typing a word), so you dont have to find the button. Esc = cancel, R = repeat, H = help. button, space and "start" all wait for End (max 20 s); only the fist gesture still uses the drawing timer. old Select + Retry buttons are gone. holding space down counts as 1 press
 
-tested: ran the real window off screen w/ the fake camera and pressed Start / End thru the same code the button + space bar use (screenshots below). 36 unit tests pass. space bar itself not pressed on the laptop yet
+how it works:
+- the button, the space bar and the voice words "start" / "end" all call the same method (`startOrEnd()` in AppWindow): idle -> start the countdown, drawing -> finish now. so all 3 do exactly the same thing
+- the space bar is caught by a `KeyEventDispatcher`, which sees every key before any button or box does. thats why it works no matter what has focus (a normal key listener only works on the thing you clicked last, which a blind user cant know). it only acts when the window is in front, the Camera tab is open, you're not typing in a text box and no ctrl/alt is held
+- windows repeats a held key ~30 times a second, so a `keyDown` flag ignores repeats until the key is let go (otherwise holding space would start + end + start...)
+- the button's text + color come from the selection state every time the screen repaints, so it always shows what space will do next
+- update 12/20/26: the countdown length is now a setting (settings > "Countdown before pointing", 1-60 s, saved), and the idle button shows it: "Start (3 s countdown)". see [FIXES.md](FIXES.md) part 1
+
+tested: ran the real window off screen w/ the fake camera and pressed Start / End thru the same code the button + space bar use (screenshots below). 36 unit tests pass. used on the laptop 12/20/26 (4th test): started + ended a selection and it read the text out loud
 
 while drawing, then after End (fake camera, the green box = the word it read):
 
@@ -530,7 +545,7 @@ while drawing, then after End (fake camera, the green box = the word it read):
 
 ---
 
-## 12/20/26 - circling + pointing found nothing (FIXED in code, needs a laptop try)
+## 12/20/26 - circling + pointing found nothing (FIXED, worked on the laptop 12/20/26)
 
 what happened: all 5 tries counted as circles w/ huge boxes (up to 471x312 of a 640x480 frame). 4 empty, 1 junk word
 
@@ -539,11 +554,34 @@ why, 3 things:
 2. **letters too small.** made fake webcam pictures of printed text (tilted, blurry, noisy, jpeg like the stream) at different sizes and ran them thru tesseract: letters 6 px tall or less = 0 words, 8 px = about half, 10+ px = almost all. at 640x480 normal print is right around there. the webcam does 1280x720 at 30 fps (checked: 30 fps, 4 ms to encode a frame), the app just asked for 640x480
 3. **uneven light.** backlit room, one side of the page darker
 
-fix:
-- what you did is worked out from the trail when you press End. **pointed** = where your finger rested for the last 0.5 s. **circled** = the trail really closes a loop (comes back near where it started and goes around something, not a there-and-back line), and only that loop is the box. **no hand seen at all = reads everything the camera sees** instead of an error
-- pointing reads a strip above the fingertip, sized as part of the frame (22% of the width each side, 22% of the height above). nothing there = reads the whole picture and takes the word closest to the fingertip. a circle w/ nothing inside = whole picture, the words near the circle
-- camera 1280x720 (vision_tracker/app.py default), jpeg quality 80
-- ocr evens out the light half way before reading, also tries the sparse mode if the first try is weak, and puts the words back in reading order. on 40 fake webcam pictures (560 words):
+fix, part 1: **work out what you meant from the END of the trail, not the whole thing.** every fingertip position is saved w/ its time. when you press End, SelectionController.classify() looks at the trail like this:
+1. **no positions at all** (camera never saw your hand) -> read everything the camera sees, instead of the old "no hand was seen" error
+2. **look for a closed loop**, starting from the end of the trail and going back. a piece of the trail counts as a circle only if all of these are true:
+   - it comes back close to where it started: within 6% of the frame width, or 35% of the loop's own size for big loops (nobody closes a circle perfectly)
+   - it is at least 4% of the frame wide and tall (not just a wiggle)
+   - the path is at least 1.3x (width + height) long. a circle is about 1.57x
+   - it really goes AROUND something: the area inside the path (shoelace formula) is at least 30% of its box. a circle fills about 79%. a there-and-back line (overshoot + come back) is long enough but has ~0 area, so it isnt a circle
+3. **find where the finger rested**: all positions from the last 0.5 s within 4% of the frame width of the final fingertip. if the finger was still moving there is no resting point
+4. **decide:** loop found (and the finger didnt then rest somewhere outside it) = **circled**, the box is just that loop + 10 px. otherwise = **pointed** at the resting point (or the average of the last 5 positions)
+
+so moving your hand into place no longer matters: only the loop, or where the finger stopped, is used
+
+fix, part 2: **what gets read**
+- pointed: a strip above the fingertip, sized as part of the frame so it works at any camera size: 22% of the width each side, 22% of the height above, 3% below (the word is above the finger, so most of the hand stays out). then the word closest to the fingertip
+- circled: the loop's box, all words in reading order
+- nothing found there: read the whole picture as a backup. pointed = the word closest to the fingertip, circled = the words whose middle is inside the circle's box made half as big again on every side
+- the word(s) it read get a green box on the camera picture
+
+fix, part 3: **bigger letters.** camera runs at 1280x720 now (vision_tracker/app.py default), jpeg quality 80. same webcam, it just asked for 640x480 before
+
+fix, part 4: **clean up the picture before ocr** (TextReader.preprocess):
+1. gray, then 2x bigger (1.5x if the crop is over 800 px wide, the whole picture)
+2. even out the light: average the brightness in 24x24 px cells. dark letters would pull a cell's average down, so each cell takes the brightest of its neighbors, then the darkest of those (fills in the letters, keeps real shadows). blend the cells back up smoothly = a picture of just the lighting. then every pixel = pixel x 235 / sqrt(lighting x 235). dividing by the lighting all the way would make every part of the page the same white; the square root does it half way, which tested best (table)
+3. stretch the contrast: the darkest 1% -> black, brightest 1% -> white
+4. tesseract in mode 6 (one block of text). if that finds under 3 words or they average under 75% sure, also try mode 11 (scattered text, like signs) and keep the better one
+5. drop words under 55% sure (75% for 1-2 letter words), then sort them into lines top to bottom, left to right, so it reads like a person would
+
+on 40 fake webcam pictures (560 words):
 
 | cleanup before ocr | right words | junk words | time |
 |---|---|---|---|
@@ -562,7 +600,7 @@ tested: unit tests `pointingIsWhereTheFingerRested`, `circleIsAClosedLoop`, `ove
 2026-12-20 12:56:27.028 INFO  [ocr] ocr words: [serendipity(96)]
 2026-12-20 12:56:27.029 INFO  [AWT-EventQueue-0] read out: "serendipity"
 ```
-not tried w/ a real page + hand yet
+laptop 12/20/26 (4th test): worked, see that entry
 
 ---
 
@@ -585,6 +623,36 @@ what happened: feedback: saving isnt part of what the app is for, "you point at 
 fix: after End the app reads the text out loud and thats it: pointed = the word, circled = everything inside in reading order, no hand = everything in view (max 80 words). no more "say save to keep it" or "say the number of the word". voice words are now just start, end (done, finish), repeat, cancel, help (fewer words = heard better). the meaning still shows on screen (needs internet) but is only read out if settings > voice > "Also read the meaning of a pointed word" is on (off by default). a failed lookup isnt read out either (the "Fee" -> "Network problem: Connection reset" from the test used to be read out as an error). Save to notebook is still a button on screen
 
 tested: `narrationReadsTheTextAndNothingElse`, `vocabularyIsJustTheCommands`, `voiceCommandsFromCommandGrammar`
+
+---
+
+## 12/20/26 - 4th laptop test: it works
+
+what happened: ran the new version on the laptop (from the editor, java 17). picked the real mic by itself, circled text on a page w/ the space bar / button, and it read the words out loud. "now it works"
+
+log:
+```
+2026-12-20 14:26:47.645 INFO  [voice-stdout] [voice] windows' default mic "Headset Microphone (Oculus Virtual Audio Device)" looks virtual, listening to "Microphone Array (Intel® Smart" instead
+2026-12-20 14:26:47.654 INFO  [voice-stdout] [voice] ready. listening true, recognizer Microsoft Speech Recognizer 8.0 for Windows (English - US), voice Microsoft David Desktop, mic Microphone Array (Intel® Smart
+2026-12-20 14:26:48.176 INFO  [python-stdout] [helper] Camera and hand models ready
+2026-12-20 14:26:50.284 INFO  [voice-stdout] heard "Below where" 0.05 dictation - ignored, app was talking
+2026-12-20 14:26:52.651 INFO  [voice-stdout] [voice] mic signal: TooSoft
+2026-12-20 14:27:11.976 INFO  [AWT-EventQueue-0] selection circled, box 587,469 340x185 of 1280x720
+2026-12-20 14:27:12.715 INFO  [ocr] ocr words: []
+2026-12-20 14:27:14.344 INFO  [ocr] whole picture: [Pop(69), When(90), the(89), car(93), stop(66), it(87), has(95), an(90), of(93), magniude(55), vow(64), Wine(75), that(82), Wie(68), force(95), equation(88), thai(87), relaics(78), and(84)]
+2026-12-20 14:27:14.360 INFO  [AWT-EventQueue-0] read out: "Pop of magniude Wie force equation thai relaics and"
+```
+
+what each fix did here:
+- **mic:** picked the Intel laptop mic over the Oculus one by itself. "TooSoft" instead of "NoSignal" = sound is coming in now. the "heard ... ignored" lines are the mic catching bits of the app's own voice while it talked, which it ignores on purpose
+- **circle:** counted as a circle w/ a box of just the loop (340x185, was up to 471x312 of a smaller frame before)
+- **backup read:** the circle's own crop read nothing, so it read the whole picture (19 words at 1280x720, before it found 0-1) and kept the words around the circle
+- **read out loud:** said the words, nothing else (no "say save")
+
+still open:
+- ocr spelled some words wrong ("magniude", "Wie", "thai", "relaics"), they get read out like that. idea: skip or fix words the dictionary doesnt know
+- why the circle's own crop found nothing when the whole picture found words there isnt known (guess: the circle cut through the lines and the finger was in the crop). the backup covers it for now
+- a spoken "start" / "end" isnt in this log (start/end were by key or button), so voice commands w/ a real voice still need 1 more try
 
 ---
 

@@ -169,6 +169,10 @@ mirrored text can't be read by OCR.
 
 ## How the parts fit
 
+For a code-level explanation of the problems and fixes, see
+[How the program was fixed](docs/FIXES.md). The issue-by-issue investigation log
+is in [docs/PROBLEMS.md](docs/PROBLEMS.md).
+
 | Class | Job |
 |---|---|
 | `Main` | Look and feel, password prompt, opens the window |
@@ -187,6 +191,46 @@ mirrored text can't be read by OCR.
 | `VocabNotebook` | `ArrayList<VocabEntry>`, encrypted file save/load, CSV export |
 | `Cipher` | Caesar cipher from class, extended to a 256-symbol Vigenère cipher |
 | `AppLog` | Writes errors, crashes and Python's error output to `logs/pointandlearn.log` |
+
+### How it decides what you meant
+
+Every fingertip position is saved with its time. When you press End,
+`SelectionController.classify()` looks only at the end of the trail, so moving your hand
+into place doesn't count:
+
+1. **No positions at all** (the camera never saw your hand): read the whole picture.
+2. **A closed loop**, searched for from the end backwards. It must come back near its
+   start (within 6% of the frame width, or 35% of the loop's size), be at least 4% of
+   the frame wide and tall, run at least 1.3 × (width + height), and enclose at least
+   30% of its box (shoelace formula). The last check is why overshooting a word and
+   coming back is not a circle.
+3. **A resting point**: every position from the last 0.5 s within 4% of the frame width
+   of the final fingertip.
+4. Loop found, and the finger didn't then rest somewhere outside it: **circled**, the box
+   is just that loop + 10 px. Otherwise **pointed**: a strip above the resting fingertip
+   (22% of the frame width each side, 22% of its height above, 3% below), then the word
+   closest to the fingertip.
+
+If nothing is read there, the whole picture is read as a backup: the word closest to the
+fingertip, or the words around the circle.
+
+### Cleaning up the picture for OCR
+
+`TextReader.preprocess()` runs before Tesseract:
+
+1. Gray, then 2x bigger (1.5x for a picture over 800 px wide).
+2. Even out the light: average 24x24 px cells, fill in the letters (brightest neighbor,
+   then darkest of those), blend back up into a picture of just the lighting, then
+   pixel × 235 / √(lighting × 235). The square root evens it out half way, which read
+   280 of 560 test words against 241 before (all the way: 184).
+3. Stretch the contrast between the darkest and brightest 1%.
+4. Page mode 6; if that finds under 3 words or they average under 75% confidence, also
+   mode 11 (scattered text), keeping the better one.
+5. Drop words under 55% confidence (75% for 1-2 letters) and sort them into lines.
+
+The camera runs at 1280x720 because Tesseract reads almost nothing when letters are 6 px
+tall or less. [docs/FIXES.md](docs/FIXES.md) explains every fix, and
+[docs/PROBLEMS.md](docs/PROBLEMS.md) has the tests and log lines behind them.
 
 ### The JSON line protocol
 
@@ -296,6 +340,7 @@ tessdata/                                eng.traineddata (downloaded, not commit
 scripts/setup.ps1, download_assets.py    one-time setup
 logs/pointandlearn.log                   app log (made when the app runs, not committed)
 docs/PROBLEMS.md                         problems we ran into and how we fixed them
+docs/FIXES.md                            how each fix works, in one place
 docs/images/                             screenshots from testing
 ```
 
