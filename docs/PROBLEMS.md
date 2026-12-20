@@ -239,9 +239,11 @@ tested 12/20/26 (no human voice yet, see the "end" heard as "and" entry): recogn
 
 still open: test w/ a real voice on the laptop mic. it cant hear you while its talking (on purpose so it doesnt hear itself), so wait for it to finish
 
+update 12/20/26 (3rd test): voice heard nothing bc windows' default mic was a vr headset's virtual one (fixed, see below). start/end now also work w/ a big button + the space bar, and the app only reads out the text (no saving, no numbers)
+
 ---
 
-## 12/18/26 - ocr found no text 3 times in a row (OPEN)
+## 12/18/26 - ocr found no text 3 times in a row (PARTLY FIXED 12/20/26)
 
 what happened: circled words 3 times, ocr came back empty every time
 
@@ -263,9 +265,11 @@ fix: not done yet. ideas: run the camera at 1280x720 (`--args="--width 1280 --he
 
 tested: not yet
 
+update 12/20/26: camera now runs at 1280x720 and ocr evens out the light first, see "circling + pointing found nothing". still needs a try w/ a real page
+
 ---
 
-## 12/18/26 - ocr picks up junk words (OPEN)
+## 12/18/26 - ocr picks up junk words (FIXED 12/20/26)
 
 what happened: page said BIG WORDS, ocr also gave "oa" and "Osh"
 
@@ -277,9 +281,11 @@ fix: not done yet. ideas: use tesseract's word confidence and drop low ones, or 
 
 tested: not yet
 
+update 12/20/26: fixed w/ tesseract's confidence, see "ocr junk words + only found text in 1 of the 2 ways"
+
 ---
 
-## 12/18/26 - "no hand was seen while drawing" (OPEN)
+## 12/18/26 - "no hand was seen while drawing" (CHANGED 12/20/26)
 
 what happened: 1 try had no trail at all
 
@@ -295,6 +301,8 @@ log:
 fix: not done yet. ideas: beep/say "hand found" / "hand lost" while drawing, dont start the drawing timer until a hand is seen
 
 tested: not yet
+
+update 12/20/26: beeps for hand found / lost, and no hand at all now reads everything the camera sees instead of this error (see "circling + pointing found nothing")
 
 ---
 
@@ -394,6 +402,8 @@ fix: **pointing.** if your finger barely moves while selecting (trail under 60x6
 
 tested: `pointingBoxIsAboveTheFingertipAndClamped`, `fingertipIsAverageOfLastPoints`, `pointedWordIsTheOneJustAboveTheFinger`. needs a real try on the laptop
 
+update 12/20/26 (3rd test): pointing never kicked in bc moving the hand into place made the trail big. changed how pointing + circling are found, see "circling + pointing found nothing"
+
 ---
 
 ## 12/20/26 - hand model sometimes doesnt see the hand (PARTLY FIXED)
@@ -450,6 +460,131 @@ what happened: `gradlew` failed right away when claude ran it in its own sandbox
 why: gradle talks to its daemon over a local socket and that sandbox blocks sockets. not a bug in the project, `gradlew` works in a normal terminal
 
 fix: ran gradle in a normal terminal tab instead
+
+update 12/20/26: java's HttpClient (the dictionary) cant start in that sandbox either, so the off-screen window test runs in a terminal tab too
+
+---
+
+## 12/20/26 - 3rd laptop test: saying start/end did nothing, circling found no words
+
+what happened: ran the app w/ voice on (from the editor, java 17). said "start" and "end", nothing happened. used the Select button + 3 s timer instead: circled 5 times, 4 found nothing, 1 found "Fee" and then the lookup failed. feedback after: "make working ui for start and end because the saying start and end doesn't work and then circle and pointing is hard to detect anything", and "saving the is not part of the function the function is you point at something and then it reads it out that's it"
+
+log (NoSignal came every ~10 s from 12:16 until the app closed at 12:28, 70+ times, 0 words heard):
+```
+2026-12-20 12:16:37.314 INFO  [voice-stdout] [voice] ready. listening true, recognizer Microsoft Speech Recognizer 8.0 for Windows (English - US), voice Microsoft David Desktop
+2026-12-20 12:16:39.434 INFO  [voice-stdout] [voice] mic signal: NoSignal
+2026-12-20 12:24:51.675 INFO  [AWT-EventQueue-0] selection box 28,128 256x351 (circled)
+2026-12-20 12:24:52.543 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-20 12:25:17.308 INFO  [AWT-EventQueue-0] selection box 191,21 363x358 (circled)
+2026-12-20 12:25:17.757 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-20 12:25:45.763 INFO  [AWT-EventQueue-0] selection box 148,241 275x92 (circled)
+2026-12-20 12:25:45.934 INFO  [AWT-EventQueue-0] ocr words: []
+2026-12-20 12:26:31.232 INFO  [AWT-EventQueue-0] selection box 145,128 471x312 (circled)
+2026-12-20 12:26:31.718 INFO  [AWT-EventQueue-0] ocr words: [Fee(64)]
+2026-12-20 12:26:31.853 WARN  [AWT-EventQueue-0] Network problem: Connection reset
+2026-12-20 12:27:20.037 INFO  [AWT-EventQueue-0] selection box 237,46 354x387 (circled)
+2026-12-20 12:27:20.673 INFO  [AWT-EventQueue-0] ocr words: []
+```
+
+split into the entries below
+
+---
+
+## 12/20/26 - voice heard nothing: windows' default mic was a vr headset's (FIXED)
+
+what happened: "mic signal: NoSignal" every 10 s for 12 min, not 1 word recognized
+
+error: `[voice] mic signal: NoSignal`
+
+why: asked windows for its default recording device: `Headset Microphone (Oculus Virtual Audio Device)`, the virtual mic the Oculus / Meta Quest app adds. it sends silence when no headset is on. System.Speech can only listen to windows' default mic (`SetInputToDefaultAudioDevice`), so it listened to a dead one. the real mic is `Microphone Array (Intel® Smart Sound Technology for Digital Microphones)`. the app only logged the problem, it never told the user
+
+fix:
+- voice_helper.ps1 gets the default mic's name from windows. if it looks virtual (oculus, virtual, vb-audio, cable output, voicemeeter, steam streaming) it records the best real mic itself w/ the winmm waveIn api (laptop mic arrays first) and hands that sound to the recognizer as a stream (`SetInputToAudioStream`, 16 kHz 16-bit mono). a real default mic is used like before
+- windows sends no level events for a stream, so the helper works out the loudness itself and the "Voice: listening ||||" bars still move. the sidebar shows which mic it uses
+- `POINTLEARN_MIC` env var to force one: "default" or part of a mic name
+- if windows still says NoSignal: sidebar says the mic sends no sound, and the app says once "The microphone is not picking up any sound. Use the space bar to start and end instead."
+- settings > voice > "Windows sound settings" opens windows' page for picking the mic
+- start/end dont depend on voice anymore (next entry)
+
+tested 12/20/26: the helper picks the right mic:
+```
+{"type":"status","message":"windows' default mic \"Headset Microphone (Oculus Virtual Audio Device)\" looks virtual, listening to \"Microphone Array (Intel® Smart\" instead"}
+```
+sound arrives now (TooSoft / TooNoisy instead of NoSignal, level 0 in silence, 9-16 for room noise). tried having the laptop say "start", "end", "help" out loud into its own mic: came back as "Or" + junk and the level stayed ~0 while it talked. laptop mic arrays cancel the laptop's own speaker sound (echo cancelling, so callers dont hear themselves), so that test cant check recognition. **still needs a real voice**
+
+---
+
+## 12/20/26 - start/end only worked by voice (FIXED)
+
+what happened: w/ voice not working there was no way to choose when it starts and stops, only Select + the 3 s timer
+
+fix: big colored button at the top of the sidebar: green "Start (space bar)" -> orange "Get ready... 3" -> red "End (space bar)" -> gray "Reading...". **the space bar does the same from anywhere on the camera tab** (not while typing a word), so you dont have to find the button. Esc = cancel, R = repeat, H = help. button, space and "start" all wait for End (max 20 s); only the fist gesture still uses the drawing timer. old Select + Retry buttons are gone. holding space down counts as 1 press
+
+tested: ran the real window off screen w/ the fake camera and pressed Start / End thru the same code the button + space bar use (screenshots below). 36 unit tests pass. space bar itself not pressed on the laptop yet
+
+while drawing, then after End (fake camera, the green box = the word it read):
+
+![Start/End button while drawing](images/2026-12-20-start-end-button-drawing.png)
+
+![after End, word read](images/2026-12-20-start-end-button-result.png)
+
+---
+
+## 12/20/26 - circling + pointing found nothing (FIXED in code, needs a laptop try)
+
+what happened: all 5 tries counted as circles w/ huge boxes (up to 471x312 of a 640x480 frame). 4 empty, 1 junk word
+
+why, 3 things:
+1. **pointing never kicked in.** pointing was "whole trail under 60x60 px". the trail starts at "go", so moving your hand to the page was part of it: the trail was always big = "circle" = a box around everything your finger did, w/ the hand + lots of not-text in it
+2. **letters too small.** made fake webcam pictures of printed text (tilted, blurry, noisy, jpeg like the stream) at different sizes and ran them thru tesseract: letters 6 px tall or less = 0 words, 8 px = about half, 10+ px = almost all. at 640x480 normal print is right around there. the webcam does 1280x720 at 30 fps (checked: 30 fps, 4 ms to encode a frame), the app just asked for 640x480
+3. **uneven light.** backlit room, one side of the page darker
+
+fix:
+- what you did is worked out from the trail when you press End. **pointed** = where your finger rested for the last 0.5 s. **circled** = the trail really closes a loop (comes back near where it started and goes around something, not a there-and-back line), and only that loop is the box. **no hand seen at all = reads everything the camera sees** instead of an error
+- pointing reads a strip above the fingertip, sized as part of the frame (22% of the width each side, 22% of the height above). nothing there = reads the whole picture and takes the word closest to the fingertip. a circle w/ nothing inside = whole picture, the words near the circle
+- camera 1280x720 (vision_tracker/app.py default), jpeg quality 80
+- ocr evens out the light half way before reading, also tries the sparse mode if the first try is weak, and puts the words back in reading order. on 40 fake webcam pictures (560 words):
+
+| cleanup before ocr | right words | junk words | time |
+|---|---|---|---|
+| gray + 2x (before) | 241 | 39 | 0.2 s |
+| + contrast stretch | 238 | 42 | 0.2 s |
+| + sharpen | 239 | 64 | 0.6 s |
+| + black / white | 207 | 57 | 0.5 s |
+| + light evened out all the way | 184 | 101 | 2.0 s |
+| **+ light evened out half way (now)** | **280** | **33** | **0.3 s** |
+
+- the word(s) it read get a green box on the camera picture
+
+tested: unit tests `pointingIsWhereTheFingerRested`, `circleIsAClosedLoop`, `overshootAndComeBackIsNotACircle`, `circledThenPointedSomewhereElseIsPointing`, `noHandReadsTheWholePicture`, `wordsComeOutLineByLine`, `lightIsEvenedOutHalfWay`, `ocrReadsTextWithAShadowAcrossIt` (real tesseract). fake camera run of the whole app:
+```
+2026-12-20 12:56:26.803 INFO  [AWT-EventQueue-0] selection circled, box 418,136 443x127 of 1280x720
+2026-12-20 12:56:27.028 INFO  [ocr] ocr words: [serendipity(96)]
+2026-12-20 12:56:27.029 INFO  [AWT-EventQueue-0] read out: "serendipity"
+```
+not tried w/ a real page + hand yet
+
+---
+
+## 12/20/26 - bug: java scaling a gray picture changes its values
+
+what happened: while building the light fix, a blank page w/ a shadow came out 245 on one side and 66 on the other. the shadow didnt go away
+
+why: the blurry background copy was made w/ `getScaledInstance` + `drawImage` on a TYPE_BYTE_GRAY picture. java treats that gray as linear light and converts it, so 240..140 came out 247..198. the copy didnt match the picture, so dividing by it didnt cancel the shadow. (that buggy version evened the light out part way by accident, which is why it still helped)
+
+fix: average the cells + blend them back up w/ my own code on the raw pixel values. then measured how far to even it out (table above): all the way made ocr worse (the dark desk + dense text turn white and noisy), half way is best
+
+tested: `lightIsEvenedOutHalfWay`
+
+---
+
+## 12/20/26 - saving + numbered choices taken out, it just reads it out
+
+what happened: feedback: saving isnt part of what the app is for, "you point at something and then it reads it out that's it"
+
+fix: after End the app reads the text out loud and thats it: pointed = the word, circled = everything inside in reading order, no hand = everything in view (max 80 words). no more "say save to keep it" or "say the number of the word". voice words are now just start, end (done, finish), repeat, cancel, help (fewer words = heard better). the meaning still shows on screen (needs internet) but is only read out if settings > voice > "Also read the meaning of a pointed word" is on (off by default). a failed lookup isnt read out either (the "Fee" -> "Network problem: Connection reset" from the test used to be read out as an error). Save to notebook is still a button on screen
+
+tested: `narrationReadsTheTextAndNothingElse`, `vocabularyIsJustTheCommands`, `voiceCommandsFromCommandGrammar`
 
 ---
 

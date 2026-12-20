@@ -133,11 +133,17 @@ public class CameraPanel extends JPanel {
         }
         Rectangle box = selection.getLastBox();
         if (box != null) {
-            g.setColor(new Color(80, 230, 120, 50));
+            g.setColor(new Color(80, 230, 120, 35));
             g.fill(box);
-            g.setColor(BOX);
-            g.setStroke(new BasicStroke(3 * px));
+            g.setColor(new Color(80, 230, 120, 160));
+            g.setStroke(new BasicStroke(2 * px));
             g.draw(box);
+        }
+        // the words that got read out
+        g.setColor(BOX);
+        g.setStroke(new BasicStroke(3 * px));
+        for (Rectangle word : selection.getHighlights()) {
+            g.drawRect(word.x - 2, word.y - 2, word.width + 4, word.height + 4);
         }
     }
 
@@ -155,16 +161,28 @@ public class CameraPanel extends JPanel {
             }
             case DRAWING -> {
                 drawBanner(g, selection.isWaitingForEnd()
-                        ? "Point just under the word (or circle it), then say \"end\""
-                        : "Point just under the word, or circle it");
+                        ? "Point under a word (or circle text), then press Space"
+                        : "Point under a word, or circle text");
                 int barWidth = (int) (getWidth() * (1 - selection.getDrawingProgress()));
                 g.setColor(TRAIL);
                 g.fillRect(0, getHeight() - 8, barWidth, 8);
             }
             case PROCESSING -> drawBanner(g, "Reading text...");
-            default -> {
-            }
+            default -> drawHint(g, "Press Space (or say \"start\") to read something");
         }
+    }
+
+    // small text at the bottom when nothing is going on
+    private void drawHint(Graphics2D g, String text) {
+        g.setFont(getFont().deriveFont(Font.BOLD, 14f));
+        FontMetrics fm = g.getFontMetrics();
+        int w = fm.stringWidth(text) + 20;
+        int x = (getWidth() - w) / 2;
+        int y = getHeight() - fm.getHeight() - 22;
+        g.setColor(new Color(0, 0, 0, 120));
+        g.fillRoundRect(x, y, w, fm.getHeight() + 8, 12, 12);
+        g.setColor(new Color(255, 255, 255, 220));
+        g.drawString(text, x + 10, y + 4 + fm.getAscent());
     }
 
     private void drawBanner(Graphics2D g, String text) {

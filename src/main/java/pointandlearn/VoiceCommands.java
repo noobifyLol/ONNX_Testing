@@ -13,19 +13,16 @@ import java.util.Map;
 //   "dictation" = anything people say, so "lets start the movie" comes back as the whole sentence
 // so: commands results count if confident enough, dictation results only if the WHOLE thing
 // someone said is a command word ("and" alone = "end", windows hears a lone "end" as "and" a lot)
+// 12/20: no more "save" or numbers, the app just reads out what you point at. fewer words = heard better
 public final class VoiceCommands {
 
-    public enum Action { START, END, CHOOSE, REPEAT, SAVE, CANCEL, HELP }
+    public enum Action { START, END, REPEAT, CANCEL, HELP }
 
-    // number is only used for CHOOSE (1-9)
-    public record Command(Action action, int number) {
+    public record Command(Action action) {
     }
 
     public static final double MIN_CONFIDENCE = 0.6;
     public static final double MIN_DICTATION_CONFIDENCE = 0.4;
-    public static final int MAX_CHOICES = 9;
-
-    static final String[] NUMBERS = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine"};
 
     private static final Map<String, Action> WORDS = new LinkedHashMap<>();
     // what dictation turns a short command into when its said alone
@@ -37,21 +34,12 @@ public final class VoiceCommands {
         WORDS.put("done", Action.END);
         WORDS.put("finish", Action.END);
         WORDS.put("repeat", Action.REPEAT);
-        WORDS.put("save", Action.SAVE);
         WORDS.put("cancel", Action.CANCEL);
         WORDS.put("help", Action.HELP);
 
         SOUNDS_LIKE.put("and", "end");
         SOUNDS_LIKE.put("an", "end");
         SOUNDS_LIKE.put("n", "end");
-        SOUNDS_LIKE.put("won", "one");
-        SOUNDS_LIKE.put("to", "two");
-        SOUNDS_LIKE.put("too", "two");
-        SOUNDS_LIKE.put("for", "four");
-        SOUNDS_LIKE.put("ate", "eight");
-        for (int i = 0; i < NUMBERS.length; i++) {
-            SOUNDS_LIKE.put(String.valueOf(i + 1), NUMBERS[i]); // dictation writes "2" not "two"
-        }
     }
 
     private VoiceCommands() {
@@ -60,7 +48,6 @@ public final class VoiceCommands {
     // comma list for the helper's grammar
     public static String vocabulary() {
         List<String> all = new ArrayList<>(WORDS.keySet());
-        all.addAll(List.of(NUMBERS));
         return String.join(",", all);
     }
 
@@ -88,14 +75,6 @@ public final class VoiceCommands {
 
     private static Command toCommand(String word) {
         Action action = WORDS.get(word);
-        if (action != null) {
-            return new Command(action, 0);
-        }
-        for (int i = 0; i < NUMBERS.length; i++) {
-            if (NUMBERS[i].equals(word)) {
-                return new Command(Action.CHOOSE, i + 1);
-            }
-        }
-        return null; // sentence or some other word
+        return action == null ? null : new Command(action); // null = sentence or some other word
     }
 }

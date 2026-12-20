@@ -1,14 +1,15 @@
 # Point & Learn
 
-Point at a word on camera and the app reads it and tells you what it means, out loud.
+Point at something on camera and the app reads it out loud.
 
 Point & Learn is a Java Swing desktop app made so it also works for people who are blind
 or have low vision. A small Python helper watches your webcam with two pretrained hand
 models (run with ONNX Runtime) and tells the Java app where your index fingertip is. You
-say **"start"**, point just under a word (or circle it) and say **"end"**. The app reads
-the word with Tesseract OCR, looks it up in the Free Dictionary API, reads the meaning out
-loud, and you can say **"save"** to keep it in an encrypted vocab notebook. Voice uses the
-speech built into Windows, so it works offline.
+press the **space bar** (or the big **Start** button, or say **"start"**), point just
+under a word or circle some text, and press the space bar again (or say **"end"**). The
+app reads the text with Tesseract OCR and says it out loud. The meaning (Free Dictionary
+API) shows on screen, and words can be kept in an encrypted vocab notebook. Voice uses
+the speech built into Windows, so it works offline.
 
 ```
  webcam ─▶ vision_tracker/app.py (Python, no window)
@@ -18,16 +19,18 @@ speech built into Windows, so it works offline.
                     ▼
            PythonBridge (Java, background thread, Gson) ─▶ PointResult (x, y, holding)
                     │
-   SelectionController: 3-2-1 countdown ─▶ 3 s finger trail ─▶ bounding box
+   SelectionController: 3-2-1 countdown ─▶ finger trail until End
+                        ─▶ pointed / circled / no hand ─▶ crop
                     │
-   TextReader (Tess4J): crop ─▶ grayscale ─▶ 2x ─▶ OCR (PSM 6) ─▶ clean words
+   TextReader (Tess4J): gray ─▶ 2x ─▶ even out light ─▶ OCR (PSM 6, PSM 11) ─▶ words in order
                     │
    DictionaryClient (HttpClient + Gson + HashMap cache) ─▶ definition
                     │
    VocabNotebook (ArrayList ─▶ extended Vigenère cipher ─▶ notebook.dat)
 
+ space bar / Start button ─▶ start, end
  microphone ─▶ voice/voice_helper.ps1 (Windows speech, offline) ─▶ VoiceBridge
-                 "start" "end" "two" "save" ...        ◀─ SAY <text> (read out loud)
+                 "start" "end" "repeat" ...            ◀─ SAY <text> (read out loud)
 ```
 
 ## Setup (Windows)
@@ -76,6 +79,13 @@ Anything after `--args` is passed to the Python helper:
 ```
 
 ```powershell
+.\gradlew run --args="--width 640 --height 480"
+```
+
+The camera runs at 1280x720 by default: OCR needs letters about 8 pixels tall or more,
+and at 640x480 normal print is too small.
+
+```powershell
 .\gradlew run --args="--fake"
 ```
 
@@ -86,44 +96,50 @@ way to try the whole app or work on the Java side.
 The app picks Python in this order: the `POINTLEARN_PYTHON` environment variable,
 `vision_tracker/.venv`, then `python` on the PATH.
 
+The voice helper listens to Windows' default microphone, unless that one looks virtual
+(for example the Oculus / Meta Quest app's "Headset Microphone"), then it uses the
+laptop's own mic. To pick one yourself, set `POINTLEARN_MIC` to `default` or to part of
+the microphone's name before starting the app.
+
 ## Using it
 
 The app talks you through it. When it starts it says "Point and Learn is ready".
 
 1. Hold a page (book, sign, worksheet) up to the camera.
-2. Say **"start"**. You can also click **Select**, or **make a fist, then open your hand**.
+2. Press the **space bar** (anywhere on the Camera tab), click the big green **Start**
+   button, or say **"start"**. Making a fist and then opening your hand works too.
 3. The app counts **"3, 2, 1, go"** out loud. A **high beep** means the camera sees your
    hand, a **low beep** means it lost it.
-4. After "go", **point just under the word** with your index fingertip, or circle it.
-   A yellow trail follows your finger.
-5. Say **"end"** (or "done"). The app says "reading".
-   - **Pointing** (finger stayed still): it reads the strip just above your fingertip
-     and picks the word closest to your finger.
-   - **Circling**: it reads the box around your trail. One word is looked up right
-     away. Several words are read out with numbers ("1, big. 2, words."); say the
-     number, or click the numbered button.
-6. It reads the word, its part of speech, the meaning and an example. Say **"save"** to
-   store it in your notebook with today's date, **"repeat"** to hear it again, or
-   **"start"** for the next word.
+4. After "go", **point just under a word** with your index fingertip and hold still, or
+   **circle** some text. A yellow trail follows your finger.
+5. Press the **space bar** again (the button is now a red **End**), or say **"end"**.
+6. It reads the text out loud, and the words it read get a green box on the picture:
+   - **Pointed** (your finger rested at the end): the word just above your fingertip.
+   - **Circled** (your trail closed a loop): everything inside, in reading order.
+   - **No hand seen**: everything the camera can read.
 
-Without voice commands (turned off, or no microphone), drawing stops by itself after
-3 seconds (Settings > Drawing time).
+That's the whole job. Press **R** (or say "repeat") to hear it again. The meaning shows
+on screen; turn on Settings > "Also read the meaning of a pointed word" to hear it too.
+**Save to notebook** keeps a word with today's date.
 
-### Voice commands
+Drawing stops by itself after 20 seconds if you never press End. When the fist gesture
+starts it, drawing stops after 3 seconds (Settings > Drawing time).
 
-| Say | What happens |
-|---|---|
-| start | 3-2-1 countdown, then point at or circle a word |
-| end (or done, finish) | stop pointing and read the word now |
-| one ... nine | pick that word when several were found |
-| save | save the word to your notebook |
-| repeat | say the last thing again |
-| cancel | stop the selection |
-| help | hear all the commands |
+### Keys and voice commands
 
-The app can't hear you while it's talking (so it doesn't hear itself say "start"); wait
-until it finishes. The sidebar shows "Voice: listening |||" with your microphone level
-and the last command it heard.
+| Key | Say | What happens |
+|---|---|---|
+| Space | start | 3-2-1 countdown, then point at a word or circle text |
+| Space | end (or done, finish) | stop and read it out now |
+| R | repeat | say the last thing again |
+| Esc | cancel | stop the selection, or stop talking |
+| H | help | hear how it works |
+
+Keys work anywhere on the Camera tab except while you're typing a word. The app can't
+hear you while it's talking (so it doesn't hear itself say "start"); wait until it
+finishes. The sidebar shows "Voice: listening (microphone name) |||" with your microphone
+level and the last command it heard. If the microphone sends no sound, the app says so
+and you can keep using the space bar.
 
 Tabs:
 
@@ -133,17 +149,21 @@ Tabs:
 - **Vocab notebook**: table of saved words. **Delete** removes the selected rows,
   **Export to CSV** writes a spreadsheet copy (not encrypted).
 - **Settings**: change the notebook password (re-encrypts the file), countdown length,
-  drawing time, gesture on/off, restart the camera helper, and **Voice**: voice
-  commands on/off, read out loud on/off, "ignore other talking" on/off, and speaking
-  speed. Voice is on by default, because someone who can't see the screen can't find
-  the setting.
+  drawing time after a gesture start, gesture on/off, restart the camera helper, and
+  **Voice**: voice commands on/off, read out loud on/off, also read the meaning (off by
+  default), "ignore other talking" on/off, speaking speed, and a button that opens
+  Windows' sound settings to pick the microphone. Voice is on by default, because
+  someone who can't see the screen can't find the setting.
+
+The countdown defaults to 3 seconds. Change **Settings > Countdown before pointing** to
+any value from 1 to 60 seconds; the selected value is saved and shown on the Start button.
 
 Your notebook lives at `%USERPROFILE%\.pointandlearn\notebook.dat`, encrypted with your
 password. If you forget the password, the words can't be recovered. Choose **Start a new
 notebook** and the old file is kept as `notebook.dat.bak`.
 
 **Tips:** good light, text big and flat, point just *under* the word so your finger
-doesn't cover it. Printed text works best; fancy or cursive lettering (like a logo on a
+doesn't cover it, and hold still for half a second before pressing End. Printed text works best; fancy or cursive lettering (like a logo on a
 shirt) and handwriting usually can't be read. The preview is not mirrored, because
 mirrored text can't be read by OCR.
 
@@ -153,15 +173,15 @@ mirrored text can't be read by OCR.
 |---|---|
 | `Main` | Look and feel, password prompt, opens the window |
 | `PythonBridge` | Starts `app.py` with `ProcessBuilder`, reads JSON lines on a background thread with Gson, decodes frames, smooths the fingertip with a queue |
-| `VoiceBridge` | Starts `voice/voice_helper.ps1` the same way, reads what it heard, sends it text to say |
+| `VoiceBridge` | Starts `voice/voice_helper.ps1` the same way, reads what it heard (and which mic, mic problems), sends it text to say |
 | `VoiceCommands` | The command words, and turning what Windows heard into a command (with a confidence check) |
-| `Narration` | What the app says out loud: welcome, help, numbered choices, definitions |
+| `Narration` | What the app says out loud: welcome, help, the text that was read, meanings |
 | `Sounds` | High / low beeps when the camera finds or loses your hand |
 | `PointResult` | One frame's pointer: `x`, `y`, `holding` (+ knuckle and the 21 landmarks for drawing, finger counting for the gesture) |
-| `AppWindow` | The three tabs, buttons, background workers for OCR and lookups |
+| `AppWindow` | The three tabs, the big Start/End button and keys (space, Esc, R, H), background workers for OCR and lookups, what gets read out |
 | `CameraPanel` | Graphics2D drawing: video, hand skeleton, countdown, trail, bounding box |
-| `SelectionController` | Countdown → drawing → box state machine, `ArrayList<Point>` trail, pointing vs circling, waits for "end", hand found/lost, fist→open gesture |
-| `TextReader` | Tess4J OCR: crop → grayscale → scale 2x → words with confidence and boxes (mode 6, then 11) → drop junk → word nearest the fingertip |
+| `SelectionController` | Countdown → drawing → box state machine, `ArrayList<Point>` trail with times, pointed (finger rested) vs circled (closed loop) vs no hand (whole picture), waits for End, hand found/lost, fist→open gesture |
+| `TextReader` | Tess4J OCR: crop → grayscale → scale 2x → even out the light → words with confidence and boxes (mode 6, mode 11 if weak) → drop junk → reading order → word nearest the fingertip |
 | `DictionaryClient` | `HttpClient` + Gson for `api.dictionaryapi.dev`, `HashMap<String, String>` cache, friendly errors |
 | `VocabEntry` | One saved word (word, definition, date) |
 | `VocabNotebook` | `ArrayList<VocabEntry>`, encrypted file save/load, CSV export |
@@ -196,12 +216,18 @@ sentence like "let's start the movie" comes back as the whole sentence and is ig
 A lone "end" often comes back from dictation as "and"; `VoiceCommands` maps that back
 to "end".
 
+`System.Speech` can only open Windows' default microphone by itself. If that one looks
+virtual (Oculus, "virtual", VB-Audio, Voicemeeter...), the helper records the real mic
+with the Windows `waveIn` API and hands the sound to the recognizer as a stream
+(`-Mic auto`, the default; `-Mic default` or `-Mic <part of a name>` to choose).
+
 It prints one JSON line per event:
 
 ```json
-{"type":"ready","listening":true,"speaking":true,"recognizer":"Microsoft Speech Recognizer 8.0 for Windows (English - US)","voice":"Microsoft David Desktop"}
+{"type":"ready","listening":true,"speaking":true,"recognizer":"Microsoft Speech Recognizer 8.0 for Windows (English - US)","voice":"Microsoft David Desktop","mic":"Microphone Array (Intel® Smart"}
 {"type":"heard","text":"start","confidence":0.93,"grammar":"commands","while_speaking":false}
 {"type":"level","value":37}
+{"type":"signal","problem":"NoSignal"}
 ```
 
 and reads one command per line: `SAY <text>`, `HUSH`, `RATE <-10..10>`, `LISTEN ON`,
@@ -251,8 +277,10 @@ The unit tests cover the cipher, notebook save/load/wrong password/password chan
 quoting, bounding box padding and clamping, finger counting, OCR text cleaning,
 dictionary JSON parsing, the smoothing queue, voice commands (including "and" → end and
 ignoring sentences), the voice helper's JSON, what gets read out loud, the pointing
-strip, picking the word by the fingertip, dropping low-confidence junk, and real OCR on
-printed text (skipped if `tessdata` isn't downloaded).
+strip, telling pointing from circling (and a there-and-back line from a circle), no hand
+→ whole picture, picking the word by the fingertip, dropping low-confidence junk, reading
+order, evening out the light, and real OCR on printed text, also with a shadow across it
+(skipped if `tessdata` isn't downloaded).
 
 ## Project layout
 
@@ -280,8 +308,10 @@ docs/images/                             screenshots from testing
 | "Hand models not loaded - showing camera only" | Run `python scripts/download_assets.py` and check that `onnxruntime` is installed |
 | "OCR data not found" | `tessdata/eng.traineddata` is missing: run `python scripts/download_assets.py` |
 | "No words found there" | More light, bring the text closer. Printed text works best: logos, cursive and handwriting usually can't be read |
+| It read the wrong word, or a lot of words | Hold your finger still under the word for half a second before pressing End, so it counts as pointing. If your hand wasn't seen, it reads the whole picture |
 | "Voice commands don't work: no English speech recognizer" | Settings > Time & language > Speech: add English (United States) speech |
-| "Voice: listening" but it never hears you | Windows Sound settings: make the laptop microphone the **default** input (virtual devices like a VR headset's can take over). Privacy > Microphone: turn on "Let desktop apps access your microphone". In a quiet room, turn off Settings > "Ignore other talking" |
+| "Voice: the microphone sends no sound" | Use the space bar. To fix voice: Settings > **Windows sound settings**, pick the laptop microphone as the input, or set `POINTLEARN_MIC` to part of its name |
+| "Voice: listening" but it never hears you | Check the mic name in the sidebar and that its bars move when you talk. Privacy > Microphone: turn on "Let desktop apps access your microphone". In a quiet room, turn off Settings > "Ignore other talking" |
 | It ignores what you say | It doesn't listen while it's talking. Wait until it finishes, then speak |
 | No beeps | Read out loud is off in Settings, or there's no sound device |
 | `release version 21 not supported` | You're on an older Gradle setup; pull the latest `build.gradle`/`settings.gradle` (Java toolchain) and run `.\gradlew run` |

@@ -6,7 +6,7 @@ prints 1 json line per frame to stdout, java reads it (PythonBridge.java)
      "tip": [x, y],          # landmark 8 fingertip, px
      "knuckle": [x, y],      # landmark 5 knuckle, px
      "landmarks": [[x, y], ...],  # all 21 for skeleton
-     "width": 640, "height": 480, "fps": 28.5,
+     "width": 1280, "height": 720, "fps": 28.5,
      "frame": "<base64 jpg>"}
 
 status/errors = {"type": "status" | "error", "message": "..."}
@@ -333,9 +333,10 @@ def build_message(frame, landmarks, fps, quality):
 def main():
     parser = argparse.ArgumentParser(description="Point & Learn vision helper")
     parser.add_argument("--camera", type=int, default=0)
-    parser.add_argument("--width", type=int, default=640)
-    parser.add_argument("--height", type=int, default=480)
-    parser.add_argument("--quality", type=int, default=70, help="JPEG quality sent to Java")
+    # 1280x720: text needs ~8+ px tall letters for ocr, 640x480 was too small (12/20 test)
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--height", type=int, default=720)
+    parser.add_argument("--quality", type=int, default=80, help="JPEG quality sent to Java")
     parser.add_argument("--models", default=DEFAULT_MODEL_DIR)
     parser.add_argument("--fake", action="store_true", help="synthetic frames, no camera/models")
     parser.add_argument("--max-frames", type=int, default=0, help="stop after N frames (testing)")

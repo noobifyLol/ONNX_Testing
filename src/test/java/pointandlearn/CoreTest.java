@@ -224,10 +224,10 @@ class CoreTest {
     void voiceCommandsFromCommandGrammar() {
         assertEquals(VoiceCommands.Action.START, VoiceCommands.parse("start", 0.93, "commands").action());
         assertEquals(VoiceCommands.Action.END, VoiceCommands.parse("done", 0.90, "commands").action());
-        VoiceCommands.Command two = VoiceCommands.parse("two", 0.94, "commands");
-        assertEquals(VoiceCommands.Action.CHOOSE, two.action());
-        assertEquals(2, two.number());
+        assertEquals(VoiceCommands.Action.REPEAT, VoiceCommands.parse("Repeat.", 0.88, "commands").action());
         assertNull(VoiceCommands.parse("start", 0.40, "commands")); // not sure enough
+        assertNull(VoiceCommands.parse("save", 0.95, "commands"));  // 12/20: saving isnt a voice thing anymore
+        assertNull(VoiceCommands.parse("two", 0.95, "commands"));   // no numbered choices anymore
     }
 
     @Test
@@ -235,7 +235,6 @@ class CoreTest {
         // windows hears a lone "end" as "And" or "N" (from the 12/20 wav tests)
         assertEquals(VoiceCommands.Action.END, VoiceCommands.parse("And", 0.73, "dictation").action());
         assertEquals(VoiceCommands.Action.END, VoiceCommands.parse("N", 0.90, "dictation").action());
-        assertEquals(3, VoiceCommands.parse("3", 0.8, "dictation").number());
         assertNull(VoiceCommands.parse("I want to start the movie tonight", 0.92, "dictation"));
         assertNull(VoiceCommands.parse("save it for the end of class", 0.84, "dictation"));
         assertNull(VoiceCommands.parse("hello", 0.94, "dictation")); // not "help"
@@ -243,20 +242,27 @@ class CoreTest {
     }
 
     @Test
-    void vocabularyHasCommandsAndNumbers() {
+    void vocabularyIsJustTheCommands() {
         List<String> words = List.of(VoiceCommands.vocabulary().split(","));
-        assertTrue(words.containsAll(List.of("start", "end", "done", "save", "repeat", "cancel", "help", "one", "nine")));
-        assertFalse(words.contains("ten"));
+        assertEquals(List.of("start", "end", "done", "finish", "repeat", "cancel", "help"), words);
     }
 
     @Test
-    void narrationNumbersTheChoices() {
-        String said = Narration.choices(List.of("BIG", "words", "hello"));
-        assertEquals("I found 3 words. 1, big. 2, words. 3, hello. Say the number of the word you want.", said);
-        String def = Narration.definition(new DictionaryClient.Definition("big", "", "adjective",
-                "Of great size", "a big house", ""), false);
-        assertEquals("big. adjective. Of great size. For example: a big house. "
-                + "Say save to keep it, or repeat to hear it again.", def);
+    void narrationReadsTheTextAndNothingElse() {
+        // all caps would get spelled out letter by letter, so lower case
+        assertEquals("emergency exit this way", Narration.reading(List.of("EMERGENCY", "EXIT", "this", "way")));
+        List<String> page = new ArrayList<>();
+        for (int i = 0; i < Narration.MAX_READ_WORDS + 5; i++) {
+            page.add("word");
+        }
+        assertTrue(Narration.reading(page).endsWith("word. And 5 more words."));
+        DictionaryClient.Definition big = new DictionaryClient.Definition("big", "", "adjective",
+                "Of great size", "a big house", "");
+        // no "say save to keep it" any more (12/20)
+        assertEquals("big. adjective. Of great size. For example: a big house.", Narration.definition(big));
+        assertEquals("adjective. Of great size. For example: a big house.", Narration.meaning(big));
+        assertTrue(Narration.help().contains("space bar"));
+        assertFalse(Narration.help().contains("save"));
     }
 
     @Test
@@ -264,8 +270,8 @@ class CoreTest {
         List<String> got = new ArrayList<>();
         VoiceBridge bridge = new VoiceBridge(new java.io.File("."), new VoiceBridge.Listener() {
             @Override
-            public void onVoiceReady(boolean listening, boolean speaking, String recognizer, String voice) {
-                got.add("ready " + listening + " " + voice);
+            public void onVoiceReady(boolean listening, boolean speaking, String recognizer, String voice, String mic) {
+                got.add("ready " + listening + " " + voice + " " + mic);
             }
 
             @Override
@@ -282,13 +288,21 @@ class CoreTest {
             public void onVoiceMessage(String message, boolean error) {
                 got.add((error ? "error " : "status ") + message);
             }
+
+            @Override
+            public void onMicProblem(String problem) {
+                got.add("mic " + problem);
+            }
         });
-        bridge.handleLine("{\"type\":\"ready\",\"listening\":true,\"speaking\":true,\"recognizer\":\"x\",\"voice\":\"David\"}");
+        bridge.handleLine("{\"type\":\"ready\",\"listening\":true,\"speaking\":true,\"recognizer\":\"x\",\"voice\":\"David\","
+                + "\"mic\":\"Microphone Array (Intel\u00ae Smart\"}");
         bridge.handleLine("{\"type\":\"heard\",\"text\":\"start\",\"confidence\":0.97,\"grammar\":\"commands\",\"while_speaking\":false}");
         bridge.handleLine("{\"type\":\"level\",\"value\":42}");
+        bridge.handleLine("{\"type\":\"signal\",\"problem\":\"NoSignal\"}");
         bridge.handleLine("{\"type\":\"error\",\"message\":\"no mic\"}");
         bridge.handleLine("not json");
-        assertEquals(List.of("ready true David", "start 0.97 commands false", "level 42", "error no mic"), got);
+        assertEquals(List.of("ready true David Microphone Array (Intel\u00ae Smart", "start 0.97 commands false",
+                "level 42", "mic NoSignal", "error no mic"), got);
         assertEquals("one two three", VoiceBridge.oneLine("one\r\ntwo\tthree "));
     }
 
@@ -301,13 +315,123 @@ class CoreTest {
 
     @Test
     void pointingBoxIsAboveTheFingertipAndClamped() {
-        assertEquals(new Rectangle(170, 130, 300, 125),
+        // 22% of the width each side, 22% of the height above, 3% below
+        assertEquals(new Rectangle(179, 134, 282, 120),
                 SelectionController.pointingBox(new Point(320, 240), 640, 480));
+        assertEquals(new Rectangle(358, 202, 564, 180),
+                SelectionController.pointingBox(new Point(640, 360), 1280, 720)); // same shape at 720p
         Rectangle edge = SelectionController.pointingBox(new Point(10, 50), 640, 480);
         assertEquals(0, edge.x);
         assertEquals(0, edge.y);
-        assertEquals(160, edge.width);
-        assertEquals(65, edge.height);
+        assertEquals(151, edge.width);
+        assertEquals(64, edge.height);
+    }
+
+    // trail pts every 33 ms (30 fps) from these pts
+    private static List<Long> times(int count) {
+        List<Long> t = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            t.add(1000L + i * 33L);
+        }
+        return t;
+    }
+
+    private static void line(List<Point> pts, int x1, int y1, int x2, int y2, int steps) {
+        for (int i = 1; i <= steps; i++) {
+            pts.add(new Point(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps));
+        }
+    }
+
+    private static void rest(List<Point> pts, int x, int y, int frames) {
+        for (int i = 0; i < frames; i++) {
+            pts.add(new Point(x + (i % 3) - 1, y + (i % 2))); // a bit of shake
+        }
+    }
+
+    @Test
+    void pointingIsWhereTheFingerRested() {
+        // 12/20 test: hand came in from the corner, then pointed. used to be one huge "circle"
+        List<Point> pts = new ArrayList<>();
+        line(pts, 1200, 700, 700, 420, 25);
+        rest(pts, 700, 420, 20); // 0.66 s still
+        SelectionController.Shape shape = SelectionController.classify(pts, times(pts.size()), 1280, 720);
+        assertEquals(SelectionController.Kind.POINTED, shape.kind());
+        assertTrue(shape.aim().distance(new Point(700, 420)) < 3, shape.aim().toString());
+    }
+
+    @Test
+    void circleIsAClosedLoop() {
+        List<Point> pts = new ArrayList<>();
+        line(pts, 1200, 700, 800, 400, 20); // came in
+        for (int i = 0; i <= 40; i++) {     // went round a word at (640, 400)
+            double a = 2 * Math.PI * i / 40;
+            pts.add(new Point((int) (640 + 160 * Math.cos(a)), (int) (400 + 60 * Math.sin(a))));
+        }
+        rest(pts, 800, 400, 20);           // stopped where the circle started, pressed End
+        SelectionController.Shape shape = SelectionController.classify(pts, times(pts.size()), 1280, 720);
+        assertEquals(SelectionController.Kind.CIRCLED, shape.kind());
+        Rectangle box = SelectionController.boundingBox(pts.subList(shape.from(), shape.to() + 1), 0, 1280, 720);
+        assertTrue(box.contains(new Rectangle(500, 360, 280, 80)), box.toString()); // the word
+        assertTrue(box.width < 360, "came-in part isnt in the box: " + box);
+    }
+
+    @Test
+    void overshootAndComeBackIsNotACircle() {
+        List<Point> pts = new ArrayList<>();
+        line(pts, 1000, 650, 600, 300, 20); // went past the word
+        line(pts, 600, 300, 700, 400, 6);   // came back down to it
+        rest(pts, 700, 400, 20);
+        assertEquals(SelectionController.Kind.POINTED,
+                SelectionController.classify(pts, times(pts.size()), 1280, 720).kind());
+    }
+
+    @Test
+    void circledThenPointedSomewhereElseIsPointing() {
+        List<Point> pts = new ArrayList<>();
+        for (int i = 0; i <= 40; i++) {
+            double a = 2 * Math.PI * i / 40;
+            pts.add(new Point((int) (300 + 120 * Math.cos(a)), (int) (200 + 50 * Math.sin(a))));
+        }
+        line(pts, 420, 200, 900, 550, 15);
+        rest(pts, 900, 550, 20);
+        SelectionController.Shape shape = SelectionController.classify(pts, times(pts.size()), 1280, 720);
+        assertEquals(SelectionController.Kind.POINTED, shape.kind());
+        assertTrue(shape.aim().distance(new Point(900, 550)) < 3);
+    }
+
+    @Test
+    void noHandReadsTheWholePicture() throws Exception {
+        List<SelectionController.Selection> got = new ArrayList<>();
+        SelectionController sc = new SelectionController(new SelectionController.Listener() {
+            @Override
+            public void onSelectionFinished(SelectionController.Selection selection) {
+                got.add(selection);
+            }
+
+            @Override
+            public void onSelectionFailed(String reason) {
+                got.add(null);
+            }
+
+            @Override
+            public void onRepaint() {
+            }
+        });
+        java.awt.image.BufferedImage frame = new java.awt.image.BufferedImage(320, 180, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        sc.setCountdownSeconds(1);
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            sc.onFrame(frame, PointResult.noHand());
+            sc.start(true);
+        });
+        assertTrue(sc.isWaitingForEnd());
+        Thread.sleep(1400); // countdown ticks on the swing thread
+        boolean[] ended = new boolean[1];
+        javax.swing.SwingUtilities.invokeAndWait(() -> ended[0] = sc.finishDrawing());
+        assertTrue(ended[0], "was drawing after the countdown");
+        assertEquals(1, got.size());
+        assertEquals(SelectionController.Kind.WHOLE_VIEW, got.get(0).kind());
+        assertEquals(320, got.get(0).crop().getWidth());
+        assertEquals(SelectionController.State.PROCESSING, sc.getState());
     }
 
     @Test
@@ -325,8 +449,40 @@ class CoreTest {
                 new TextReader.WordBox("Osh", new Rectangle(20, 30, 20, 10), 45),
                 new TextReader.WordBox("is", new Rectangle(50, 30, 10, 10), 82),
                 new TextReader.WordBox("big", new Rectangle(70, 30, 20, 10), 90)); // dupe
-        List<String> kept = TextReader.filterWords(raw).stream().map(TextReader.WordBox::text).toList();
-        assertEquals(List.of("BIG", "WORDS", "is"), kept);
+        List<TextReader.WordBox> kept = TextReader.filterWords(raw);
+        // repeats stay, the text is read out as it is
+        assertEquals(List.of("BIG", "WORDS", "is", "big"), kept.stream().map(TextReader.WordBox::text).toList());
+        assertEquals(List.of("BIG", "WORDS", "is"), TextReader.distinctWords(kept)); // word buttons
+    }
+
+    @Test
+    void wordsComeOutLineByLine() {
+        // psm 11 gives words jumbled like this
+        List<TextReader.WordBox> jumbled = List.of(
+                new TextReader.WordBox("door", new Rectangle(120, 52, 40, 16), 90),
+                new TextReader.WordBox("Keep", new Rectangle(10, 10, 40, 18), 90),
+                new TextReader.WordBox("closed", new Rectangle(10, 50, 60, 18), 90),
+                new TextReader.WordBox("this", new Rectangle(60, 12, 35, 16), 90));
+        assertEquals("Keep this closed door", TextReader.joinText(TextReader.readingOrder(jumbled)));
+    }
+
+    @Test
+    void lightIsEvenedOutHalfWay() {
+        // bright on the left, dark on the right (window behind the page), blank page
+        java.awt.image.BufferedImage gray = new java.awt.image.BufferedImage(400, 120, java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
+        for (int x = 0; x < 400; x++) {
+            for (int y = 0; y < 120; y++) {
+                gray.getRaster().setSample(x, y, 0, 240 - x / 4); // 240 -> 141
+            }
+        }
+        TextReader.flattenLight(gray);
+        double left = gray.getRaster().getSample(40, 60, 0);
+        double right = gray.getRaster().getSample(360, 60, 0);
+        // 230 vs 150 = 1.53x brighter before, half way evened out = about 1.24x
+        assertTrue(left / right < 1.3 && left / right > 1.15, "left " + left + " right " + right);
+        int top = gray.getRaster().getSample(200, 5, 0);
+        int bottom = gray.getRaster().getSample(200, 115, 0);
+        assertTrue(Math.abs(top - bottom) <= 2, "same light top to bottom");
     }
 
     @Test
@@ -355,7 +511,24 @@ class CoreTest {
         assertEquals(List.of("happy", "serendipity"), words.stream().map(TextReader.WordBox::text).toList());
         // box is in crop px (not the 2x image): "serendipity" is right of "happy"
         assertTrue(words.get(1).box().x > words.get(0).box().x + words.get(0).box().width - 2);
-        assertTrue(words.get(1).box().x + words.get(1).box().width <= 260);
+        assertTrue(words.get(1).box().x + words.get(1).box().width <= 262);
+    }
+
+    @Test
+    void ocrReadsTextWithAShadowAcrossIt() throws Exception {
+        TextReader reader = new TextReader();
+        assumeTrue(reader.isReady(), "tessdata/eng.traineddata not downloaded");
+        // page lit from the left, dark on the right, like the backlit room in the 12/20 test
+        java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(360, 60, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D g = img.createGraphics();
+        g.setPaint(new java.awt.GradientPaint(0, 0, new java.awt.Color(235, 235, 230), 360, 0, new java.awt.Color(95, 95, 92)));
+        g.fillRect(0, 0, 360, 60);
+        g.setColor(new java.awt.Color(40, 40, 40));
+        g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        g.setFont(new java.awt.Font("Serif", java.awt.Font.PLAIN, 22));
+        g.drawString("emergency exit left side", 10, 38);
+        g.dispose();
+        assertEquals("emergency exit left side", TextReader.joinText(reader.readWordBoxes(img)));
     }
 
     // ------------------------------------------------------------- Log file

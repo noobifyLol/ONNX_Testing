@@ -26,19 +26,25 @@ public class VoiceBridge implements AutoCloseable {
 
     // runs on reader thread NOT swing thread
     public interface Listener {
-        void onVoiceReady(boolean listening, boolean speaking, String recognizer, String voice);
+        // mic = name of the microphone the helper listens to ("" = none)
+        void onVoiceReady(boolean listening, boolean speaking, String recognizer, String voice, String mic);
 
         void onHeard(String text, double confidence, String grammar, boolean whileSpeaking);
 
         void onMicLevel(int level);
 
         void onVoiceMessage(String message, boolean error);
+
+        // windows says the mic has a problem: NoSignal (no sound at all), TooSoft, TooNoisy...
+        default void onMicProblem(String problem) {
+        }
     }
 
     // 1 json line, gson fills it
     static class VoiceMessage {
         String type;
         String message;
+        String mic;
         String text;
         double confidence;
         String grammar;
@@ -86,6 +92,12 @@ public class VoiceBridge implements AutoCloseable {
         }
         if (!ignoreTalk) {
             command.add("-NoDictation");
+        }
+        // which mic: auto (default, skips virtual ones), "default", or part of a mic's name
+        String mic = System.getenv("POINTLEARN_MIC");
+        if (mic != null && !mic.isBlank()) {
+            command.add("-Mic");
+            command.add(mic.trim());
         }
         try {
             process = new ProcessBuilder(command).directory(projectDir).start();
@@ -216,15 +228,22 @@ public class VoiceBridge implements AutoCloseable {
             return;
         }
         switch (msg.type) {
-            case "ready" -> listener.onVoiceReady(msg.listening, msg.speaking,
-                    msg.recognizer == null ? "" : msg.recognizer, msg.voice == null ? "" : msg.voice);
+            case "ready" -> listener.onVoiceReady(msg.listening, msg.speaking, orEmpty(msg.recognizer),
+                    orEmpty(msg.voice), orEmpty(msg.mic));
             case "heard" -> listener.onHeard(msg.text, msg.confidence, msg.grammar, msg.whileSpeaking);
             case "level" -> listener.onMicLevel(msg.value);
-            case "signal" -> AppLog.info("[voice] mic signal: " + msg.problem);
+            case "signal" -> {
+                AppLog.info("[voice] mic signal: " + msg.problem);
+                listener.onMicProblem(orEmpty(msg.problem));
+            }
             case "status" -> listener.onVoiceMessage(msg.message, false);
             case "error" -> listener.onVoiceMessage(msg.message, true);
             default -> { /* ignore unknown, like "listening" */ }
         }
+    }
+
+    private static String orEmpty(String s) {
+        return s == null ? "" : s;
     }
 
     // windows powershell 5.1 has System.Speech, pwsh 7 doesnt

@@ -9,43 +9,56 @@ public final class Narration {
     private Narration() {
     }
 
+    // most words read out in one go, a whole page would take minutes
+    public static final int MAX_READ_WORDS = 80;
+
     public static String welcome(boolean listening) {
         if (listening) {
-            return "Point and Learn is ready. Hold a page up to the camera and say start. "
-                    + "Say help to hear all the commands.";
+            return "Point and Learn is ready. Hold a page up to the camera. Press the space bar, or say start. "
+                    + "After go, point just under a word, then press the space bar again, or say end. "
+                    + "I will read it out loud.";
         }
-        return "Point and Learn is ready. Voice commands are off, so press Select to read a word.";
+        return "Point and Learn is ready. Hold a page up to the camera and press the space bar. "
+                + "After go, point just under a word, then press the space bar again. I will read it out loud.";
     }
 
     public static String help() {
-        return "Say start, wait for three, two, one, go, then point just under a word, or circle it. "
-                + "Say end when you are done. "
-                + "If I find more than one word, say the number of the one you want. "
-                + "Say save to keep the word, repeat to hear it again, or cancel to stop. "
-                + "A high beep means I can see your hand. A low beep means I lost it. "
-                + "Wait until I finish talking before you say a command.";
+        return "Press the space bar, or say start. Wait for three, two, one, go. "
+                + "Point just under a word to hear that word, or circle some text to hear all of it. "
+                + "Then press the space bar again, or say end. "
+                + "If I can't see your hand, I read everything the camera sees. "
+                + "Press R or say repeat to hear it again. Press escape or say cancel to stop. "
+                + "A high beep means I can see your hand. A low beep means I lost it.";
     }
 
-    // "I found 3 words. 1, big. 2, words. 3, hello. Say the number of the word you want."
-    public static String choices(List<String> words) {
-        int n = Math.min(words.size(), VoiceCommands.MAX_CHOICES);
-        StringBuilder sb = new StringBuilder("I found ").append(words.size()).append(" words. ");
+    // the text they pointed at / circled, to read out
+    public static String reading(List<String> words) {
+        int n = Math.min(words.size(), MAX_READ_WORDS);
+        StringBuilder sb = new StringBuilder();
         for (int i = 0; i < n; i++) {
-            sb.append(i + 1).append(", ").append(spoken(words.get(i))).append(". ");
+            sb.append(i == 0 ? "" : " ").append(spoken(words.get(i)));
         }
-        return sb.append("Say the number of the word you want.").toString();
+        if (words.size() > n) {
+            sb.append(". And ").append(words.size() - n).append(" more words.");
+        }
+        return sb.toString();
     }
 
-    public static String definition(DictionaryClient.Definition d, boolean alreadySaved) {
-        StringBuilder sb = new StringBuilder(spoken(d.word())).append(". ");
+    // full: "big. adjective. Of great size. For example: a big house."
+    public static String definition(DictionaryClient.Definition d) {
+        return spoken(d.word()) + ". " + meaning(d);
+    }
+
+    // just the meaning, when the word was already read out
+    public static String meaning(DictionaryClient.Definition d) {
+        StringBuilder sb = new StringBuilder();
         if (!d.partOfSpeech().isEmpty()) {
             sb.append(d.partOfSpeech()).append(". ");
         }
-        sb.append(endSentence(d.definition())).append(' ');
+        sb.append(endSentence(d.definition()));
         if (!d.example().isEmpty()) {
-            sb.append("For example: ").append(endSentence(d.example())).append(' ');
+            sb.append(" For example: ").append(endSentence(d.example()));
         }
-        sb.append(alreadySaved ? "It is already in your notebook." : "Say save to keep it, or repeat to hear it again.");
         return sb.toString();
     }
 
