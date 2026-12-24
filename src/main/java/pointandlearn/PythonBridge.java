@@ -72,7 +72,7 @@ public class PythonBridge implements AutoCloseable {
             throw new IOException("Can't find " + script.getAbsolutePath());
         }
         List<String> command = new ArrayList<>();
-        command.add(findPython());
+        command.add(findPython(projectDir));
         command.add("-u"); // unbuffered so lines come right away
         command.add(script.getAbsolutePath());
         command.addAll(helperArgs);
@@ -218,7 +218,7 @@ public class PythonBridge implements AutoCloseable {
     }
 
     // env var, then venv, then python on PATH
-    private String findPython() {
+    static String findPython(File projectDir) {
         String env = System.getenv("POINTLEARN_PYTHON");
         if (env != null && !env.isBlank()) {
             return env;

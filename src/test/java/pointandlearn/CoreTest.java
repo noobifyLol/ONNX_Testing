@@ -531,6 +531,63 @@ class CoreTest {
         assertEquals("emergency exit left side", TextReader.joinText(reader.readWordBoxes(img)));
     }
 
+    // ------------------------------------------------------------- ocr.py (handwriting)
+
+    @Test
+    void ocrAnswerBecomesWordBoxes() {
+        OcrBridge.OcrMessage msg = new OcrBridge(new java.io.File("."), m -> { }).parse(
+                "{\"type\":\"words\",\"id\":3,\"ms\":90,\"words\":["
+                        + "{\"text\":\"Free!\",\"x\":10,\"y\":20,\"w\":90,\"h\":40,\"confidence\":98.5},"
+                        + "{\"text\":\"1\",\"x\":0,\"y\":0,\"w\":5,\"h\":40,\"confidence\":99},"
+                        + "{\"text\":\"ST\",\"x\":0,\"y\":0,\"w\":50,\"h\":40,\"confidence\":55}]}");
+        List<TextReader.WordBox> words = OcrBridge.toWordBoxes(msg);
+        // same junk rules as tesseract: no digits, no unsure 2 letter words
+        assertEquals("Free", TextReader.joinText(words));
+        assertEquals(new java.awt.Rectangle(10, 20, 90, 40), words.get(0).box());
+    }
+
+    @Test
+    void noOcrHelperMeansNullSoTesseractIsUsed(@TempDir Path empty) {
+        try (OcrBridge ocr = new OcrBridge(empty.toFile(), m -> { })) {
+            ocr.start(); // no ocr.py in there
+            assertEquals(null, ocr.read(handwrittenCat()));
+        }
+    }
+
+    // needs rapidocr installed, skipped if not
+    @Test
+    void readsHandwritingLikeTheClassroomVideo() {
+        try (OcrBridge ocr = new OcrBridge(new java.io.File(".").getAbsoluteFile(), m -> { })) {
+            ocr.start();
+            List<TextReader.WordBox> words = ocr.read(handwrittenCat());
+            assumeTrue(words != null, "rapidocr not installed (vision_tracker/requirements.txt)");
+            assertEquals("CAT", TextReader.joinText(words));
+            // 2nd picture has to work too (rapidocr remembers settings between calls)
+            assertEquals("CAT", TextReader.joinText(ocr.read(handwrittenCat())));
+            java.awt.image.BufferedImage blank = new java.awt.image.BufferedImage(300, 150, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            assertEquals(List.of(), ocr.read(blank));
+        }
+    }
+
+    // CAT in thin crooked pen strokes on dim blue-ish paper, like the 12/23 video
+    private static java.awt.image.BufferedImage handwrittenCat() {
+        java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(520, 260, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D g = img.createGraphics();
+        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setPaint(new java.awt.GradientPaint(0, 0, new java.awt.Color(70, 85, 100), 520, 0, new java.awt.Color(100, 118, 135)));
+        g.fillRect(0, 0, 520, 260);
+        g.setColor(new java.awt.Color(28, 32, 45));
+        g.setStroke(new java.awt.BasicStroke(5, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND));
+        g.drawArc(90, 75, 90, 105, 60, 235);
+        g.drawLine(205, 180, 243, 78);
+        g.drawLine(243, 78, 290, 176);
+        g.drawLine(216, 142, 276, 136);
+        g.drawLine(305, 82, 395, 74);
+        g.drawLine(350, 79, 356, 178);
+        g.dispose();
+        return img;
+    }
+
     // ------------------------------------------------------------- Log file
 
     @Test

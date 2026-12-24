@@ -86,6 +86,42 @@ were read get a green box on the camera picture.
 
 ## 4. More reliable OCR
 
+### Handwriting: a second reader (12/23/26)
+
+Two videos from the classroom showed handwritten words being misread: "CAT" stayed on
+"an", and "Free" came out as "Fre". Finger tracking and circling were fine. The cause was
+Tesseract, which is trained on printed text.
+
+The main reader is now `vision_tracker/ocr.py`, which runs PaddleOCR's PP-OCRv6 models
+through the RapidOCR package on ONNX Runtime, the same engine as the hand tracker.
+`OcrBridge` starts it as its own process, so the camera does not freeze while it reads.
+It reads each crop three ways (as it is, with the light evened out, and with our own
+search for rows of ink) and the three answers vote.
+
+Words read correctly by the old and new readers, on the same pictures, through the Java code:
+
+| Pictures | Tesseract (before) | New reader |
+|---|---|---|
+| "CAT" from the videos, held straight | 6 of 8 | 8 of 8 |
+| "CAT" from the videos, tilted | 0 of 8 | 7 of 8 (the miss is badly blurred) |
+| "Free" from the videos | 0 of 8 | 5 of 8 (the misses say "tree") |
+| Generated handwriting, not used for tuning | 19 of 30 | 30 of 30 |
+| Generated print, not used for tuning | 111 of 118 | 112 of 118 |
+| Small print in a whole 1280 x 720 frame, not used for tuning | 233 of 235 | 235 of 235 |
+
+A read took about 0.05 to 0.3 s on the development PC. The laptop has not been timed.
+
+Limits of this test: the video crops were cut out of a phone video of the laptop screen,
+with the app's yellow trail and green word box painted out. The box ran along the stem of
+the F in "Free", which may be why some frames read "tree". The generated handwriting uses
+handwriting fonts, which are neater than most people's writing. Joined-up cursive was not
+tested.
+
+If `rapidocr` is not installed, the app falls back to Tesseract and says so in the status
+line.
+
+### Tesseract, now the backup reader
+
 `TextReader` prepares the selected image before Tesseract reads it:
 
 - convert it to grayscale;
@@ -231,12 +267,16 @@ encryption, and other core behavior. Run them from the project directory with:
 .\gradlew.bat test
 ```
 
-All 36 tests pass. The whole window was also run off screen with `--fake` (a
+All 39 tests pass on the development PC with `rapidocr` available. The three added on
+12/23/26 cover the reader's answers, falling back when it is missing, and reading a
+hand-drawn "CAT" (skipped when `rapidocr` is not installed). The whole window was also run off screen with `--fake` (a
 simulated camera), pressing Start and End through the same code the button and
-Space use: it read "serendipity" at 96% confidence and said it.
+Space use: it read "serendipity" at 96% confidence and said it. On 12/23/26 the same run
+read it at 100% with the new reader, and at 96% with the Tesseract backup.
 
 On the laptop (12/20/26, fourth test) the app picked the real microphone, a
 circled selection was read through the whole-frame backup, and the words were
 read aloud. Still open: OCR misspells some words it reads out ("magniude",
-"thai"), and a spoken "start" or "end" has not yet appeared in a log.
+"thai"), and a spoken "start" or "end" has not yet appeared in a log. The new reader has not been
+run on the laptop with its real camera yet.
 

@@ -7,7 +7,7 @@ or have low vision. A small Python helper watches your webcam with two pretraine
 models (run with ONNX Runtime) and tells the Java app where your index fingertip is. You
 press the **space bar** (or the big **Start** button, or say **"start"**), point just
 under a word or circle some text, and press the space bar again (or say **"end"**). The
-app reads the text with Tesseract OCR and says it out loud. The meaning (Free Dictionary
+app reads the text, printed or clearly handwritten, and says it out loud. The meaning (Free Dictionary
 API) shows on screen, and words can be kept in an encrypted vocab notebook. Voice uses
 the speech built into Windows, so it works offline.
 
@@ -22,7 +22,8 @@ the speech built into Windows, so it works offline.
    SelectionController: 3-2-1 countdown ─▶ finger trail until End
                         ─▶ pointed / circled / no hand ─▶ crop
                     │
-   TextReader (Tess4J): gray ─▶ 2x ─▶ even out light ─▶ OCR (PSM 6, PSM 11) ─▶ words in order
+   OcrBridge ─▶ vision_tracker/ocr.py (RapidOCR): 3 tries at the crop ─▶ vote ─▶ words in order
+     (not installed? TextReader does it with Tesseract, printed text only)
                     │
    DictionaryClient (HttpClient + Gson + HashMap cache) ─▶ definition
                     │
@@ -44,7 +45,8 @@ Voice needs nothing extra: it uses the English (United States) speech recognizer
 voices that come with Windows.
 
 1. One-time setup: makes a Python virtual environment, installs `numpy`,
-   `opencv-python-headless` and `onnxruntime`, and downloads the hand models and the
+   `opencv-python-headless`, `onnxruntime` and `rapidocr` (the text reader, its models come
+   inside the package), and downloads the hand models and the
    English OCR data:
 
    ```powershell
@@ -69,6 +71,13 @@ voices that come with Windows.
    ```
 
    The first time, it asks you to choose a notebook password.
+
+**Updating from an older copy?** The text reader is a new package, so run this once on each
+computer (without it the app still works, but handwriting comes out wrong):
+
+```powershell
+vision_tracker\.venv\Scripts\python.exe -m pip install -r vision_tracker\requirements.txt
+```
 
 ### Options
 
@@ -163,8 +172,9 @@ password. If you forget the password, the words can't be recovered. Choose **Sta
 notebook** and the old file is kept as `notebook.dat.bak`.
 
 **Tips:** good light, text big and flat, point just *under* the word so your finger
-doesn't cover it, and hold still for half a second before pressing End. Printed text works best; fancy or cursive lettering (like a logo on a
-shirt) and handwriting usually can't be read. The preview is not mirrored, because
+doesn't cover it, and hold still for half a second before pressing End. Print and clear, separate handwritten
+letters both work; joined-up cursive and fancy logos are still hard. Write with a dark
+marker, since thin or faint strokes are easy to lose. The preview is not mirrored, because
 mirrored text can't be read by OCR.
 
 ## How the parts fit
@@ -185,7 +195,8 @@ is in [docs/PROBLEMS.md](docs/PROBLEMS.md).
 | `AppWindow` | The three tabs, the big Start/End button and keys (space, Esc, R, H), background workers for OCR and lookups, what gets read out |
 | `CameraPanel` | Graphics2D drawing: video, hand skeleton, countdown, trail, bounding box |
 | `SelectionController` | Countdown → drawing → box state machine, `ArrayList<Point>` trail with times, pointed (finger rested) vs circled (closed loop) vs no hand (whole picture), waits for End, hand found/lost, fist→open gesture |
-| `TextReader` | Tess4J OCR: crop → grayscale → scale 2x → even out the light → words with confidence and boxes (mode 6, mode 11 if weak) → drop junk → reading order → word nearest the fingertip |
+| `OcrBridge` | Starts `vision_tracker/ocr.py` in its own process, sends it the crop as one JSON line, gets the words, boxes and confidence back |
+| `TextReader` | Cleans up the words for both readers, and is the backup reader. Tess4J OCR: crop → grayscale → scale 2x → even out the light → words with confidence and boxes (mode 6, mode 11 if weak) → drop junk → reading order → word nearest the fingertip |
 | `DictionaryClient` | `HttpClient` + Gson for `api.dictionaryapi.dev`, `HashMap<String, String>` cache, friendly errors |
 | `VocabEntry` | One saved word (word, definition, date) |
 | `VocabNotebook` | `ArrayList<VocabEntry>`, encrypted file save/load, CSV export |
@@ -214,19 +225,22 @@ into place doesn't count:
 If nothing is read there, the whole picture is read as a backup: the word closest to the
 fingertip, or the words around the circle.
 
-### Cleaning up the picture for OCR
+### Reading the text
 
-`TextReader.preprocess()` runs before Tesseract:
+`vision_tracker/ocr.py` reads the crop three ways, because each one fails on different
+pictures:
 
-1. Gray, then 2x bigger (1.5x for a picture over 800 px wide).
-2. Even out the light: average 24x24 px cells, fill in the letters (brightest neighbor,
-   then darkest of those), blend back up into a picture of just the lighting, then
-   pixel × 235 / √(lighting × 235). The square root evens it out half way, which read
-   280 of 560 test words against 241 before (all the way: 184).
-3. Stretch the contrast between the darkest and brightest 1%.
-4. Page mode 6; if that finds under 3 words or they average under 75% confidence, also
-   mode 11 (scattered text), keeping the better one.
-5. Drop words under 55% confidence (75% for 1-2 letters) and sort them into lines.
+1. **raw**: the model finds the lines and reads them in the picture as it is.
+2. **flat**: the same after dividing by the background light, so paper is white and ink is
+   dark, shrunk to 736 px (the model misses thin marker letters when they're huge).
+3. **ink**: our own code finds the rows of dark strokes and the model only reads them.
+
+Then they vote. Answers with the same letters count together ("C AT" = "CAT"), weighted by
+length and confidence. Java drops leftovers under 55% confidence (75% for 1-2 letters).
+
+If `rapidocr` isn't installed or stops, `TextReader` uses Tesseract: gray, 2x bigger, light
+evened out half way, contrast stretched, page mode 6 then 11. It's fine for print but
+mostly can't read handwriting.
 
 The camera runs at 1280x720 because Tesseract reads almost nothing when letters are 6 px
 tall or less. [docs/FIXES.md](docs/FIXES.md) explains every fix, and
@@ -323,8 +337,9 @@ dictionary JSON parsing, the smoothing queue, voice commands (including "and" �
 ignoring sentences), the voice helper's JSON, what gets read out loud, the pointing
 strip, telling pointing from circling (and a there-and-back line from a circle), no hand
 → whole picture, picking the word by the fingertip, dropping low-confidence junk, reading
-order, evening out the light, and real OCR on printed text, also with a shadow across it
-(skipped if `tessdata` isn't downloaded).
+order, evening out the light, real OCR on printed text, also with a shadow across it
+(skipped if `tessdata` isn't downloaded), and reading a hand-drawn "CAT" on dim paper
+(skipped if `rapidocr` isn't installed).
 
 ## Project layout
 
@@ -333,6 +348,7 @@ build.gradle, settings.gradle, gradlew   Gradle build (Java 21)
 src/main/java/pointandlearn/             the Java classes
 src/test/java/pointandlearn/             unit tests
 vision_tracker/app.py                    Python hand tracker
+vision_tracker/ocr.py                    Python text reader (print + handwriting)
 voice/voice_helper.ps1                   voice commands + read out loud (Windows speech)
 vision_tracker/requirements.txt
 vision_tracker/models/                   ONNX models (downloaded, not committed)
@@ -351,8 +367,9 @@ docs/images/                             screenshots from testing
 | "Couldn't start Python" | Install Python, or set `POINTLEARN_PYTHON` to your python.exe |
 | "Could not open camera 0" | Close other apps using the webcam (Zoom, Teams, the Camera app), or try `--args="--camera 1"` |
 | "Hand models not loaded - showing camera only" | Run `python scripts/download_assets.py` and check that `onnxruntime` is installed |
-| "OCR data not found" | `tessdata/eng.traineddata` is missing: run `python scripts/download_assets.py` |
-| "No words found there" | More light, bring the text closer. Printed text works best: logos, cursive and handwriting usually can't be read |
+| "Better text reader not installed" or "(basic reader, ...)" | Run `vision_tracker\.venv\Scripts\python.exe -m pip install -r vision_tracker\requirements.txt`, then restart the app |
+| "OCR data (eng.traineddata) not found" | The new reader isn't running and the backup has no data: do the row above, or run `python scripts/download_assets.py` |
+| "No words found there" | More light, bring the text closer. Print or clear handwriting works; joined-up cursive and logos are hard |
 | It read the wrong word, or a lot of words | Hold your finger still under the word for half a second before pressing End, so it counts as pointing. If your hand wasn't seen, it reads the whole picture |
 | "Voice commands don't work: no English speech recognizer" | Settings > Time & language > Speech: add English (United States) speech |
 | "Voice: the microphone sends no sound" | Use the space bar. To fix voice: Settings > **Windows sound settings**, pick the laptop microphone as the input, or set `POINTLEARN_MIC` to part of its name |
@@ -383,7 +400,8 @@ See [docs/PROBLEMS.md](docs/PROBLEMS.md) for the bugs we hit while building this
   pre/post-processing (palm box → rotated hand crop → landmarks) follows PINTO0309's code
   and MediaPipe's design. The model files are not stored in this repo; see their
   repository for license terms.
-- **OCR:** [Tesseract](https://github.com/tesseract-ocr/tesseract) through
+- **OCR:** [RapidOCR](https://github.com/RapidAI/RapidOCR) (Apache 2.0) with PaddleOCR's PP-OCRv6
+  models. Backup: [Tesseract](https://github.com/tesseract-ocr/tesseract) through
   [Tess4J](https://github.com/nguyenq/tess4j); English data from `tesseract-ocr/tessdata_fast`.
 - **Dictionary:** [Free Dictionary API](https://dictionaryapi.dev/).
 - **JSON:** [Gson](https://github.com/google/gson).

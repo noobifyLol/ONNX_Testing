@@ -2,3 +2,5 @@
 numpy>=1.26
 opencv-python-headless>=4.9
 onnxruntime>=1.18
+# reads the text, handwriting too. its models come inside the package
+rapidocr>=3.10,<4

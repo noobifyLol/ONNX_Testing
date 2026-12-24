@@ -49,6 +49,7 @@ public class Main {
             AppWindow window = new AppWindow(notebook, dataDir, projectDir, List.of(args));
             window.setVisible(true);
             window.startVision();
+            window.startReader();
             window.startVoice();
         });
     }

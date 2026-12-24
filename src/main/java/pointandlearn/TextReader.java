@@ -17,7 +17,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-// ocr on the selected box w/ tess4j
+// backup ocr w/ tess4j, only used if ocr.py (OcrBridge) isnt there. word cleanup here is used by both
 // needs eng.traineddata, checks ./tessdata, TESSDATA_PREFIX, normal install spots
 // tesseract is trained on printed text: fancy/cursive letters like logos it mostly cant read
 // biggest thing for camera pictures is letter size: x height under ~7 px = nothing read

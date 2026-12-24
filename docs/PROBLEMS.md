@@ -356,6 +356,8 @@ the 4 problems are split into the entries below
 
 ## 12/20/26 - cursive logo ("Miami") cant be read (OPEN, limit of tesseract)
 
+(12/23/26: theres a better reader now, see the handwriting entry. not tried on this logo)
+
 error: `No text found in that area.` / junk words (`FT`, `ins`)
 
 why: tesseract is trained on printed text. "Miami" is a cursive script logo, white on a dark patch, small (~70x25 px in the real 640x480 frame). tested on the screenshot itself w/ a scratch program, 12 settings each (page seg mode 6 / 11 / 7, 2x / 3x bigger, normal / inverted colors):
@@ -653,6 +655,49 @@ still open:
 - ocr spelled some words wrong ("magniude", "Wie", "thai", "relaics"), they get read out like that. idea: skip or fix words the dictionary doesnt know
 - why the circle's own crop found nothing when the whole picture found words there isnt known (guess: the circle cut through the lines and the finger was in the crop). the backup covers it for now
 - a spoken "start" / "end" isnt in this log (start/end were by key or button), so voice commands w/ a real voice still need 1 more try
+
+---
+
+## 12/23/26 - handwriting gets read wrong (CAT -> "an", Free -> "Fre")
+
+what happened: 5th laptop test, filmed w/ a phone. wrote CAT and Free on paper w/ a marker and circled them. the circle was right, the crop was right, the words were wrong: CAT stayed on "an" (then "No words found there"), Free came out "Fre" and the dictionary had no "fre"
+
+error: `Couldn't get the meaning: No definition found for "fre".`
+
+why: tesseract is made for printed text. thin crooked marker letters on dim paper = it reads nothing or junk. cut the crops out of the videos and ran them thru it: 6 of 24 right
+
+fix: new reader `vision_tracker/ocr.py` (rapidocr, PP-OCRv6 models, runs on onnxruntime like the hand models). it tries the crop 3 ways (as is / light evened out / my own search for rows of ink) and they vote, bc each one messes up different pictures. java talks to it w/ `OcrBridge`. tesseract is still there as backup if its not installed
+
+| | tesseract | new |
+|---|---|---|
+| the 24 crops from the videos | 6 | 20 |
+| fake handwriting (30 words, not tuned on) | 19 | 30 |
+| fake print (118 words, not tuned on) | 111 | 112 |
+
+**do this on the laptop** or it keeps using the old reader:
+```
+vision_tracker\.venv\Scripts\python.exe -m pip install -r vision_tracker\requirements.txt
+```
+
+tested: `readsHandwritingLikeTheClassroomVideo`, `ocrAnswerBecomesWordBoxes`, `noOcrHelperMeansNullSoTesseractIsUsed`. fake camera run of the whole app w/ and w/o rapidocr, read "serendipity" both times
+
+still open:
+- not tried on the laptop w/ the real camera yet
+- 3 of 8 "Free" crops read "tree". the green word box from the app was drawn right on the F in the video so cant tell if its the reader or the box
+- super blurry pictures still fail (1 of the CATs). hold it still
+- joined up cursive not tested
+
+---
+
+## 12/23/26 - bug: new reader worked on the 1st picture then crashed on the 2nd
+
+error: `AttributeError: 'TextRecOutput' object has no attribute 'boxes'`
+
+why: rapidocr remembers settings from the last call. 1 of my 3 tries says `use_det=False` (just read, dont search), and after that searching stayed off for every picture
+
+fix: say `use_det=True` every time. also if 1 line comes back empty it gives no word boxes at all, so then `ocr.py` splits the line into words itself
+
+tested: `readsHandwritingLikeTheClassroomVideo` reads 2 pictures in a row
 
 ---
 

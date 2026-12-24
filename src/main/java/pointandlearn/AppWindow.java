@@ -81,7 +81,9 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     private final Path settingsFile;
     private final SelectionController selection = new SelectionController(this);
     private final CameraPanel cameraPanel = new CameraPanel(selection);
-    private final TextReader textReader = new TextReader();
+    private final OcrBridge ocr;                              // reads handwriting too
+    private final TextReader textReader = new TextReader();   // tesseract, backup if ocr.py isnt there
+    private volatile boolean usedBackupReader;
     private final DictionaryClient dictionary = new DictionaryClient();
     private final PythonBridge bridge;
     private final VoiceBridge voice;
@@ -155,6 +157,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         this.settingsFile = dataDir.resolve("settings.properties");
         this.bridge = new PythonBridge(projectDir, helperArgs, this);
         this.voice = new VoiceBridge(projectDir, this);
+        this.ocr = new OcrBridge(projectDir, message -> SwingUtilities.invokeLater(() -> setStatus(message, true)));
 
         tabs.addTab("Camera", buildCameraTab());
         tabs.addTab("Vocab notebook", buildNotebookTab());
@@ -166,7 +169,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         installKeys();
         updateStartButton();
         if (!textReader.isReady()) {
-            setStatus("OCR data not found - run scripts/download_assets.py (see README).", true);
+            AppLog.warn("no eng.traineddata, so no backup reader (scripts/download_assets.py)");
         } else {
             AppLog.info("ocr data: " + textReader.getDataPath());
         }
@@ -430,6 +433,11 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     }
 
     // =================================================================== vision
+
+    // once from Main. loads the model in the background so the 1st read isnt slow
+    public void startReader() {
+        ocr.start();
+    }
 
     public void startVision() {
         try {
@@ -806,7 +814,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     private List<TextReader.WordBox> readSelection(SelectionController.Selection sel) throws TesseractException {
         Rectangle box = sel.box();
         List<TextReader.WordBox> inBox = new ArrayList<>();
-        for (TextReader.WordBox w : textReader.readWordBoxes(sel.crop())) {
+        for (TextReader.WordBox w : readPicture(sel.crop())) {
             inBox.add(TextReader.shift(w, box.x, box.y));
         }
         logWords("ocr words", inBox);
@@ -817,7 +825,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
             return sel.pointed() ? List.of(TextReader.nearestWord(inBox, sel.targetInFrame())) : inBox;
         }
         SwingUtilities.invokeLater(() -> setStatus("Nothing there - looking at the whole picture...", false));
-        List<TextReader.WordBox> all = textReader.readWordBoxes(sel.frame());
+        List<TextReader.WordBox> all = readPicture(sel.frame());
         logWords("whole picture", all);
         if (all.isEmpty()) {
             return all;
@@ -834,6 +842,17 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
             }
         }
         return close;
+    }
+
+    // better reader first, tesseract if its not installed or broke
+    private List<TextReader.WordBox> readPicture(BufferedImage picture) throws TesseractException {
+        List<TextReader.WordBox> words = ocr.read(picture);
+        usedBackupReader = words == null;
+        if (words != null) {
+            return words;
+        }
+        AppLog.warn("using tesseract (backup reader)");
+        return textReader.readWordBoxes(picture);
     }
 
     private static void logWords(String what, List<TextReader.WordBox> words) {
@@ -895,7 +914,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
             showError(sel.kind() == SelectionController.Kind.WHOLE_VIEW
                     ? "I couldn't see your hand, and found no words in the picture. "
                     + "Hold the text closer to the camera, with good light."
-                    : "No words found there. Printed text works best, logos and handwriting are hard to read. "
+                    : "No words found there. Print or clear handwriting works, joined up writing and logos are hard. "
                     + "Hold the text closer, with good light, and try again.");
             return;
         }
@@ -906,7 +925,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         speak(Narration.reading(words));
         if (words.size() == 1) {
             clearChoices();
-            setStatus("Read: \"" + text + "\"", false);
+            setStatus("Read: \"" + text + "\"" + backupNote(), false);
             lookUp(words.get(0), false, readMeaningBox.isSelected());
             return;
         }
@@ -916,7 +935,11 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         definitionArea.setText(text);
         definitionArea.setCaretPosition(0);
         showChoices(TextReader.distinctWords(found));
-        setStatus("Read " + words.size() + " words.", false);
+        setStatus("Read " + words.size() + " words." + backupNote(), false);
+    }
+
+    private String backupNote() {
+        return usedBackupReader ? " (basic reader, handwriting comes out wrong - see README)" : "";
     }
 
     private void showChoices(List<String> words) {
@@ -1228,6 +1251,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         selection.cancel();
         bridge.close();
         voice.close();
+        ocr.close();
         ocrWorker.shutdownNow();
         lookupWorker.shutdownNow();
         dispose();
