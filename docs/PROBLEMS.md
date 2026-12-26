@@ -664,6 +664,20 @@ what happened: 5th laptop test, filmed w/ a phone. wrote CAT and Free on paper w
 
 error: `Couldn't get the meaning: No definition found for "fre".`
 
+screenshots (cut out of the phone videos, straightened + brightened a bit so you can read them). this is the OLD reader:
+
+circling CAT, the trail is fine:
+
+![finger circling CAT, yellow trail on the screen](images/2026-12-23-circling-cat.jpg)
+
+both CAT tries found nothing (this is the 2nd one). the small preview on the right clearly says CAT, and "an" is left over from an earlier try:
+
+![CAT circled but no words found](images/2026-12-23-cat-not-read.jpg)
+
+Free -> "Fre". the green word box stops before the last e:
+
+![Free read as Fre](images/2026-12-23-free-read-as-fre.jpg)
+
 why: tesseract is made for printed text. thin crooked marker letters on dim paper = it reads nothing or junk. cut the crops out of the videos and ran them thru it: 6 of 24 right
 
 fix: new reader `vision_tracker/ocr.py` (rapidocr, PP-OCRv6 models, runs on onnxruntime like the hand models). it tries the crop 3 ways (as is / light evened out / my own search for rows of ink) and they vote, bc each one messes up different pictures. java talks to it w/ `OcrBridge`. tesseract is still there as backup if its not installed

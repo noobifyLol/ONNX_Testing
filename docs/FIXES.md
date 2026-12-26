@@ -92,6 +92,13 @@ Two videos from the classroom showed handwritten words being misread: "CAT" stay
 "an", and "Free" came out as "Fre". Finger tracking and circling were fine. The cause was
 Tesseract, which is trained on printed text.
 
+These frames are from those videos, so they show the app **before** this fix. In both, the
+"What the camera read" preview holds the right word, but the text that came out is wrong:
+
+![CAT circled, but the app says "No words found there" and still shows "an"](images/2026-12-23-cat-not-read.jpg)
+
+![Free circled, but the app read "Fre" and found no definition](images/2026-12-23-free-read-as-fre.jpg)
+
 The main reader is now `vision_tracker/ocr.py`, which runs PaddleOCR's PP-OCRv6 models
 through the RapidOCR package on ONNX Runtime, the same engine as the hand tracker.
 `OcrBridge` starts it as its own process, so the camera does not freeze while it reads.

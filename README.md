@@ -127,6 +127,12 @@ The app talks you through it. When it starts it says "Point and Learn is ready".
    - **Circled** (your trail closed a loop): everything inside, in reading order.
    - **No hand seen**: everything the camera can read.
 
+| The countdown | Circling a word |
+|---|---|
+| ![The app counting down, with "Get ready... 2" on the button](docs/images/2026-12-23-countdown.jpg) | ![A finger circling the word CAT, with a yellow trail around it on the laptop screen](docs/images/2026-12-23-circling-cat.jpg) |
+
+Both pictures are from a phone video of the app running on the laptop (12/23/26).
+
 That's the whole job. Press **R** (or say "repeat") to hear it again. The meaning shows
 on screen; turn on Settings > "Also read the meaning of a pointed word" to hear it too.
 **Save to notebook** keeps a word with today's date.
