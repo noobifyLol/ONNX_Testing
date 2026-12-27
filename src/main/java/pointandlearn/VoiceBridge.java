@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 
 // starts voice/voice_helper.ps1 (windows speech, offline) like PythonBridge starts app.py
 // helper -> java: json lines (heard a word, mic level, errors)
-// java -> helper: SAY <text>, HUSH, RATE <n>, LISTEN ON/OFF
+// java -> helper: SAY <text>, NOW <text>, HUSH, RATE <n>, LISTEN ON/OFF
 public class VoiceBridge implements AutoCloseable {
 
     public static final int MAX_SAY_LENGTH = 1500;
@@ -29,7 +29,8 @@ public class VoiceBridge implements AutoCloseable {
         // mic = name of the microphone the helper listens to ("" = none)
         void onVoiceReady(boolean listening, boolean speaking, String recognizer, String voice, String mic);
 
-        void onHeard(String text, double confidence, String grammar, boolean whileSpeaking);
+        // justSaid = words the app itself said in the last 2 s, the mic hears those too
+        void onHeard(String text, double confidence, String grammar, boolean whileSpeaking, String justSaid);
 
         void onMicLevel(int level);
 
@@ -50,6 +51,7 @@ public class VoiceBridge implements AutoCloseable {
         String grammar;
         @SerializedName("while_speaking")
         boolean whileSpeaking;
+        String said;
         boolean listening;
         boolean speaking;
         String recognizer;
@@ -132,6 +134,15 @@ public class VoiceBridge implements AutoCloseable {
         String line = oneLine(text);
         if (!line.isEmpty()) {
             send("SAY " + line);
+        }
+    }
+
+    // read it out right now, whatever its saying gets cut off.
+    // 3 2 1 go has to be on time: queued up, every number took 1.3 s, so "go" came 2 s late (12/27)
+    public void sayNow(String text) {
+        String line = oneLine(text);
+        if (!line.isEmpty()) {
+            send("NOW " + line);
         }
     }
 
@@ -230,7 +241,8 @@ public class VoiceBridge implements AutoCloseable {
         switch (msg.type) {
             case "ready" -> listener.onVoiceReady(msg.listening, msg.speaking, orEmpty(msg.recognizer),
                     orEmpty(msg.voice), orEmpty(msg.mic));
-            case "heard" -> listener.onHeard(msg.text, msg.confidence, msg.grammar, msg.whileSpeaking);
+            case "heard" -> listener.onHeard(msg.text, msg.confidence, msg.grammar, msg.whileSpeaking,
+                    orEmpty(msg.said));
             case "level" -> listener.onMicLevel(msg.value);
             case "signal" -> {
                 AppLog.info("[voice] mic signal: " + msg.problem);

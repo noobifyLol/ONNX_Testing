@@ -3,7 +3,8 @@ point & learn vision helper, runs in bg no window
 prints 1 json line per frame to stdout, java reads it (PythonBridge.java)
 
     {"type": "frame", "hand_found": true,
-     "tip": [x, y],          # landmark 8 fingertip, px
+     "drawing": true,        # false = a hand, but it isnt pointing (holding the page, fist)
+     "tip": [x, y],          # fingertip, px (landmark 8, sometimes 12)
      "knuckle": [x, y],      # landmark 5 knuckle, px
      "landmarks": [[x, y], ...],  # all 21 for skeleton
      "width": 1280, "height": 720, "fps": 28.5,
@@ -27,6 +28,7 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -38,6 +40,21 @@ LANDMARK_MODEL = "hand_landmark_sparse_Nx3x224x224.onnx"
 
 INDEX_TIP = 8
 INDEX_KNUCKLE = 5
+MIDDLE_KNUCKLE = 9
+
+# 12/27 video: 1 hand holds the page, the other one draws. the palm model likes the holding hand more
+# (0.8 vs 0.4), so now we look at every hand it finds and pick the one thats pointing
+PALM_SCORE = 0.35       # low on purpose, the landmark model checks them after
+NEW_HAND_SCORE = 0.6    # landmark score to start following a hand
+START_DRAWING = 0.5     # pointing score to become the drawing hand
+STOP_DRAWING = 0.2      # and to stop being it (lower = doesnt flicker)
+SURE_FRAMES = 3         # has to look like pointing this many frames first
+SURE_FRAMES_SMALL = 7   # small ones need more proof (often just fingertips on the page edge)
+SMALL_HAND = 0.25       # parts of the picture width
+MIN_HAND = 0.15         # smaller = not a hand near the camera (it saw one in the ceiling fan)
+MAX_MISSES = 4          # blurry frames in a row before we give up on a hand
+MAX_HANDS = 3
+LOOK_EVERY = 6          # frames between looking for a better fit when the drawing hand is fine
 
 
 # --------------------------------------------------------------------------- #
@@ -82,6 +99,10 @@ def make_session(path):
 
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
+    # default = all cores, and they keep spinning while they wait. took 6 of 8 cores on the laptop and was
+    # not faster, the camera went down to 11 fps (12/27). this way its 1.4 cores
+    opts.intra_op_num_threads = 2
+    opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
 
 
@@ -93,7 +114,7 @@ class PalmDetector:
     """palm model. rows = score, box x y size, kp0 x y, kp2 x y (0-1 of padded square)
     kp0 wrist, kp2 middle knuckle, used for rotation"""
 
-    def __init__(self, path, score_threshold=0.6):
+    def __init__(self, path, score_threshold=PALM_SCORE):
         self.session = make_session(path)
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name
@@ -223,27 +244,183 @@ def region_from_landmarks(pts):
     return cx, cy, max(w, h) * 2.0, rotation
 
 
+def pointing_finger(pts, score=1.0):
+    """does this hand look like its pointing / drawing? gives (0-1, landmark number of that fingertip)
+    a finger thats straight + reaches out of the palm = yes
+    fingers holding a page are bent or half hidden behind it = about 0
+    its the index finger, but the model mixes up index + middle on the back of a hand,
+    so if the index one is bent and the middle one points, take that one"""
+    def dist(i, j):
+        return float(np.linalg.norm(pts[i] - pts[j]))
+
+    palm = max(dist(9, 0), 1.0)
+    middle = pts[[0, 5, 9, 13, 17]].mean(axis=0)
+
+    def points(knuckle):
+        tip = knuckle + 3
+        bones = sum(dist(i, i + 1) for i in range(knuckle, tip))
+        straight = dist(knuckle, tip) / max(bones, 1.0)
+        reach = float(np.linalg.norm(pts[tip] - middle)) / palm
+        return (min(max((straight - 0.75) / 0.2, 0.0), 1.0)
+                * min(max((reach - 0.7) / 0.5, 0.0), 1.0) * score)
+
+    index = points(INDEX_KNUCKLE)
+    other = points(MIDDLE_KNUCKLE)
+    if index < STOP_DRAWING and other >= START_DRAWING:
+        return other, MIDDLE_KNUCKLE + 3
+    return index, INDEX_TIP
+
+
+class Hand:
+    """1 hand we follow from frame to frame"""
+
+    def __init__(self, pts, score):
+        self.pointing = 0.0  # average of the last few frames, 1 weird frame doesnt matter
+        self.frames = 0
+        self.misses = 0
+        self.update(pts, score)
+
+    def update(self, pts, score):
+        self.pts = pts
+        self.score = score
+        self.region = region_from_landmarks(pts)
+        self.size = self.region[2]
+        self.now, self.finger = pointing_finger(pts, score)
+        self.tip = pts[self.finger]
+        self.pointing = self.now if self.frames == 0 else 0.7 * self.pointing + 0.3 * self.now
+        self.frames += 1
+        self.misses = 0
+
+    def same_place(self, cx, cy, size):
+        return math.hypot(self.region[0] - cx, self.region[1] - cy) < 0.3 * min(self.size, size)
+
+    def same_hand(self, other):
+        """boxes on top of each other, or both have the same fingertip"""
+        tips = float(np.linalg.norm(self.tip - other.tip))
+        return (self.same_place(*other.region[:3])
+                or (tips < 0.15 * max(self.size, other.size) and min(self.now, other.now) > STOP_DRAWING))
+
+
 class HandTracker:
+    """follows the hand that draws. the hand that holds the page is found too but only as "not drawing" """
+
     def __init__(self, model_dir):
         self.palm = PalmDetector(os.path.join(model_dir, PALM_MODEL))
         self.landmarker = HandLandmarker(os.path.join(model_dir, LANDMARK_MODEL))
-        self.tracked = None  # last frame box
+        self.background = ThreadPoolExecutor(1)
+        self.reset()
+
+    def reset(self):
+        self.hands = []
+        self.drawer = None  # the hand that draws
+        self.looks = 0
+        self.since_look = 0
+        self.search = None  # palm search running in the background, its picture, where the part starts
 
     def process(self, frame):
-        """21x2 pts or None"""
-        if self.tracked is not None:
-            result = self.landmarker.run(frame, *self.tracked)
-            if result is not None:
-                self.tracked = region_from_landmarks(result[0])
-                return result[0]
-            self.tracked = None
+        """(21x2 pts, fingertip that draws or None). no hand at all = (None, None)"""
+        width = frame.shape[1]
+        self.hands = [h for h in self.hands if self.follow(frame, h)]
+        self.drop_doubles()
+        if self.search is not None and self.search[0].done():
+            self.add_found(frame)
+        self.pick(width)
+        self.since_look += 1
+        d = self.drawer
+        # looking around is slow (~25 ms, following a hand is ~8), so its in the background, and only
+        # now and then while the drawing hand is fine
+        fine = d is not None and d.misses == 0 and d.now >= START_DRAWING
+        if self.search is None and (not fine or self.since_look >= LOOK_EVERY):
+            self.look(frame)
 
-        for _score, cx, cy, size, rotation in self.palm.detect(frame)[:1]:
-            result = self.landmarker.run(frame, cx, cy, size, rotation)
-            if result is not None:
-                self.tracked = region_from_landmarks(result[0])
-                return result[0]
-        return None
+        d = self.drawer
+        if d is not None and d.misses == 0 and d.now >= STOP_DRAWING:
+            return d.pts, d.tip
+        seen = [h for h in self.hands if h.misses == 0]
+        if seen:
+            return max(seen, key=lambda h: h.size).pts, None
+        return None, None
+
+    def follow(self, frame, hand):
+        """find the hand again near where it was. False = its gone"""
+        cx, cy, size, rotation = hand.region
+        result = (self.landmarker.run(frame, cx, cy, size, rotation)
+                  or self.landmarker.run(frame, cx, cy, 1.4 * size, rotation))  # moved fast or box too tight
+        if result is None:
+            hand.misses += 1
+            return hand.misses <= MAX_MISSES
+        hand.update(*result)
+        return hand.size >= MIN_HAND * frame.shape[1]
+
+    def look(self, frame):
+        """start searching for new hands. whole picture, left part, whole, right part...
+        in a cut out part the hand is bigger for the model, it finds the drawing hand way better there"""
+        h, w = frame.shape[:2]
+        x0 = 0
+        part = frame
+        if self.looks % 2 == 1 and w > h:
+            x0 = 0 if self.looks % 4 == 1 else w - h
+            part = frame[:, x0:x0 + h]
+        self.looks += 1
+        self.since_look = 0
+        self.search = (self.background.submit(self.palm.detect, part), frame, x0)
+
+    def add_found(self, frame):
+        """the search is done (1-2 frames later), check what it found"""
+        w = frame.shape[1]
+        found, searched, x0 = self.search
+        self.search = None
+        for _score, cx, cy, size, rotation in found.result()[:MAX_HANDS]:
+            cx += x0
+            if any(k.same_place(cx, cy, size) and k.misses == 0 for k in self.hands):
+                continue
+            # on the picture it searched, a fast hand isnt there any more in the new one
+            result = self.landmarker.run(searched, cx, cy, size, rotation)
+            if result is None or result[1] < NEW_HAND_SCORE:
+                continue
+            new = Hand(*result)
+            if not self.follow(frame, new) or new.misses or new.size < MIN_HAND * w:
+                continue
+            new.frames = 1  # 2 pictures but found only once, or a bad fit gets to draw too soon
+            lost = next((k for k in self.hands if k.misses and k.same_hand(new)), None)
+            if lost is not None:
+                lost.update(new.pts, new.score)  # just the one we lost a moment ago
+                continue
+            self.hands.append(new)
+            self.take_over(new, w)
+        self.drop_doubles()
+        # too many = keep the ones that point the most
+        self.hands.sort(key=lambda k: (k is not self.drawer, -k.pointing))
+        del self.hands[MAX_HANDS:]
+
+    def take_over(self, new, width):
+        """new find is really the drawing hand again: we just lost it there, or it only had the finger"""
+        d = self.drawer
+        if d is None or new.now < START_DRAWING:
+            return
+        jump = float(np.linalg.norm(new.tip - d.tip))
+        found_again = d.misses > 0 and jump < 0.2 * width and new.size > 0.5 * d.size
+        better_fit = d.same_hand(new) and new.size > 1.3 * d.size
+        if found_again or better_fit:
+            self.hands.remove(d)
+            self.drawer = new
+
+    def drop_doubles(self):
+        """2 boxes ended up on the same hand = keep 1"""
+        keep = []
+        for hand in sorted(self.hands, key=lambda k: (k is not self.drawer, k.misses, -k.pointing)):
+            if not any(k.same_hand(hand) for k in keep):
+                keep.append(hand)
+        self.hands = keep
+        if self.drawer not in keep:
+            self.drawer = None
+
+    def pick(self, width):
+        if self.drawer is not None and self.drawer.pointing >= STOP_DRAWING:
+            return  # stay on the same hand
+        ready = [k for k in self.hands if k.pointing >= START_DRAWING and k.misses == 0
+                 and k.frames >= (SURE_FRAMES if k.size > SMALL_HAND * width else SURE_FRAMES_SMALL)]
+        self.drawer = max(ready, key=lambda k: k.pointing * k.size) if ready else None
 
 
 # --------------------------------------------------------------------------- #
@@ -308,12 +485,14 @@ class FakeSource:
 # --------------------------------------------------------------------------- #
 # Main loop
 # --------------------------------------------------------------------------- #
-def build_message(frame, landmarks, fps, quality):
+def build_message(frame, landmarks, tip, fps, quality):
+    """tip = fingertip thats drawing, None = no hand or not a drawing one"""
     h, w = frame.shape[:2]
     ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     msg = {
         "type": "frame",
         "hand_found": landmarks is not None,
+        "drawing": tip is not None,
         "tip": None,
         "knuckle": None,
         "landmarks": None,
@@ -324,7 +503,7 @@ def build_message(frame, landmarks, fps, quality):
     }
     if landmarks is not None:
         pts = [[round(float(x), 1), round(float(y), 1)] for x, y in landmarks]
-        msg["tip"] = pts[INDEX_TIP]
+        msg["tip"] = pts[INDEX_TIP] if tip is None else [round(float(tip[0]), 1), round(float(tip[1]), 1)]
         msg["knuckle"] = pts[INDEX_KNUCKLE]
         msg["landmarks"] = pts
     return msg
@@ -379,23 +558,22 @@ def main():
                 continue
             failures = 0
 
+            landmarks = tip = None
             if args.fake:
                 landmarks = source.landmarks()
+                tip = landmarks[INDEX_TIP]
             elif tracker is not None:
                 try:
-                    landmarks = tracker.process(frame)
+                    landmarks, tip = tracker.process(frame)
                 except Exception as exc:
                     log(f"tracking error: {exc!r}")
-                    tracker.tracked = None
-                    landmarks = None
-            else:
-                landmarks = None
+                    tracker.reset()
 
             now = time.time()
             fps = 0.9 * fps + 0.1 * (1.0 / max(now - last, 1e-3))
             last = now
 
-            emit(build_message(frame, landmarks, fps, args.quality))
+            emit(build_message(frame, landmarks, tip, fps, args.quality))
             frames += 1
             if args.max_frames and frames >= args.max_frames:
                 return 0

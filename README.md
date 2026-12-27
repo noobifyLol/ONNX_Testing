@@ -5,9 +5,9 @@ Point at something on camera and the app reads it out loud.
 Point & Learn is a Java Swing desktop app made so it also works for people who are blind
 or have low vision. A small Python helper watches your webcam with two pretrained hand
 models (run with ONNX Runtime) and tells the Java app where your index fingertip is. You
-press the **space bar** (or the big **Start** button, or say **"start"**), point just
-under a word or circle some text, and press the space bar again (or say **"end"**). The
-app reads the text, printed or clearly handwritten, and says it out loud. The meaning (Free Dictionary
+press the **space bar** (or the big **Start** button, or say **"start"**), hold your finger
+just under a word or circle some text, and the app notices when you're done. It reads the
+text, printed or clearly handwritten, and says it out loud. The meaning (Free Dictionary
 API) shows on screen, and words can be kept in an encrypted vocab notebook. Voice uses
 the speech built into Windows, so it works offline.
 
@@ -114,14 +114,18 @@ the microphone's name before starting the app.
 
 The app talks you through it. When it starts it says "Point and Learn is ready".
 
-1. Hold a page (book, sign, worksheet) up to the camera.
+1. Hold a page (book, sign, worksheet) up to the camera. You can hold it in one hand and
+   point with the other: the app follows the hand with the stretched-out finger.
 2. Press the **space bar** (anywhere on the Camera tab), click the big green **Start**
    button, or say **"start"**. Making a fist and then opening your hand works too.
 3. The app counts **"3, 2, 1, go"** out loud. A **high beep** means the camera sees your
    hand, a **low beep** means it lost it.
-4. After "go", **point just under a word** with your index fingertip and hold still, or
-   **circle** some text. A yellow trail follows your finger.
-5. Press the **space bar** again (the button is now a red **End**), or say **"end"**.
+4. After "go", **point just under a word** with your index fingertip and hold still (a
+   green ring fills up around it), or **circle** some text. A yellow trail follows your
+   finger.
+5. It **stops by itself** when the ring is full, the circle is closed or your hand is
+   gone. After a circle it says **"Got it. Hand away."** and waits until your hand no longer
+   covers the text. To stop sooner, press the **space bar** again or say **"end"**.
 6. It reads the text out loud, and the words it read get a green box on the picture:
    - **Pointed** (your finger rested at the end): the word just above your fingertip.
    - **Circled** (your trail closed a loop): everything inside, in reading order.
@@ -137,8 +141,9 @@ That's the whole job. Press **R** (or say "repeat") to hear it again. The meanin
 on screen; turn on Settings > "Also read the meaning of a pointed word" to hear it too.
 **Save to notebook** keeps a word with today's date.
 
-Drawing stops by itself after 20 seconds if you never press End. When the fist gesture
-starts it, drawing stops after 3 seconds (Settings > Drawing time).
+Turn off Settings > "Stop drawing by itself" if you'd rather always press End. Drawing
+then stops after 20 seconds at the latest. When the fist gesture starts it, drawing stops
+after 3 seconds (Settings > Drawing time).
 
 ### Keys and voice commands
 
@@ -150,9 +155,9 @@ starts it, drawing stops after 3 seconds (Settings > Drawing time).
 | Esc | cancel | stop the selection, or stop talking |
 | H | help | hear how it works |
 
-Keys work anywhere on the Camera tab except while you're typing a word. The app can't
-hear you while it's talking (so it doesn't hear itself say "start"); wait until it
-finishes. The sidebar shows "Voice: listening (microphone name) |||" with your microphone
+Keys work anywhere on the Camera tab except while you're typing a word. While the app is
+talking it only listens to a clear command word, and not to one it just said itself. The
+sidebar shows "Voice: listening (microphone name) |||" with your microphone
 level and the last command it heard. If the microphone sends no sound, the app says so
 and you can keep using the space bar.
 
@@ -178,7 +183,8 @@ password. If you forget the password, the words can't be recovered. Choose **Sta
 notebook** and the old file is kept as `notebook.dat.bak`.
 
 **Tips:** good light, text big and flat, point just *under* the word so your finger
-doesn't cover it, and hold still for half a second before pressing End. Print and clear, separate handwritten
+doesn't cover it, and hold still until the ring is full. Keep the drawing hand far enough
+away that the camera sees your whole hand. Print and clear, separate handwritten
 letters both work; joined-up cursive and fancy logos are still hard. Write with a dark
 marker, since thin or faint strokes are easy to lose. The preview is not mirrored, because
 mirrored text can't be read by OCR.
@@ -211,12 +217,12 @@ is in [docs/PROBLEMS.md](docs/PROBLEMS.md).
 
 ### How it decides what you meant
 
-Every fingertip position is saved with its time. When you press End,
-`SelectionController.classify()` looks only at the end of the trail, so moving your hand
-into place doesn't count:
+Every fingertip position of the drawing hand is saved with its time. When the drawing ends,
+`SelectionController.classify()` looks for:
 
 1. **No positions at all** (the camera never saw your hand): read the whole picture.
-2. **A closed loop**, searched for from the end backwards. It must come back near its
+2. **A closed loop**: of all loops in the trail, the one with the most inside, so the way
+   there and the way out don't count. It must come back near its
    start (within 6% of the frame width, or 35% of the loop's size), be at least 4% of
    the frame wide and tall, run at least 1.3 × (width + height), and enclose at least
    30% of its box (shoelace formula). The last check is why overshooting a word and
@@ -224,7 +230,8 @@ into place doesn't count:
 3. **A resting point**: every position from the last 0.5 s within 4% of the frame width
    of the final fingertip.
 4. Loop found, and the finger didn't then rest somewhere outside it: **circled**, the box
-   is just that loop + 10 px. Otherwise **pointed**: a strip above the resting fingertip
+   is just that loop + 10 px. Words that are mostly inside count, and three or more circled
+   lines are read whole. Otherwise **pointed**: a strip above the resting fingertip
    (22% of the frame width each side, 22% of its height above, 3% below), then the word
    closest to the fingertip.
 
@@ -257,19 +264,21 @@ tall or less. [docs/FIXES.md](docs/FIXES.md) explains every fix, and
 Every frame, `vision_tracker/app.py` prints one line:
 
 ```json
-{"type":"frame","hand_found":true,"tip":[412.3,198.0],"knuckle":[398.1,260.4],
+{"type":"frame","hand_found":true,"drawing":true,"tip":[412.3,198.0],"knuckle":[398.1,260.4],
  "landmarks":[[x,y], ... 21 points],"width":640,"height":480,"fps":29.1,
  "frame":"<base64 JPEG>"}
 ```
 
 `tip` is landmark 8 (index fingertip) and `knuckle` is landmark 5 (index knuckle), both
-in frame pixels. When no hand is found these are `null`. Problems arrive as
+in frame pixels. When no hand is found these are `null`. `drawing` is false for a hand
+that doesn't point, like the one holding the page. Problems arrive as
 `{"type":"error","message":"..."}` and are shown in the app. Debug output goes to stderr,
 which Java prints to the console.
 
-The helper runs the palm detector to find a hand, then the landmark model on a rotated
-224×224 crop. On the next frame it tracks the hand from the previous landmarks
-(MediaPipe-style) and only re-runs the palm detector when it loses the hand. It exits by
+The helper runs the palm detector to find hands, then the landmark model on a rotated
+224×224 crop of each (up to three). On the next frame it tracks each hand from its previous
+landmarks (MediaPipe-style) and picks the one with a straight finger reaching out of the
+palm. It keeps running the palm detector until it has a drawing hand. It exits by
 itself when the Java app closes its stdin, so it can't keep the webcam locked.
 
 ### The voice helper
@@ -289,14 +298,15 @@ It prints one JSON line per event:
 
 ```json
 {"type":"ready","listening":true,"speaking":true,"recognizer":"Microsoft Speech Recognizer 8.0 for Windows (English - US)","voice":"Microsoft David Desktop","mic":"Microphone Array (Intel® Smart"}
-{"type":"heard","text":"start","confidence":0.93,"grammar":"commands","while_speaking":false}
+{"type":"heard","text":"start","confidence":0.93,"grammar":"commands","while_speaking":false,"said":""}
 {"type":"level","value":37}
 {"type":"signal","problem":"NoSignal"}
 ```
 
-and reads one command per line: `SAY <text>`, `HUSH`, `RATE <-10..10>`, `LISTEN ON`,
-`LISTEN OFF`. `while_speaking` is true for anything heard while it was talking (or
-0.8 s after); Java ignores those. Like `app.py`, it quits as soon as Java closes its
+and reads one command per line: `SAY <text>`, `NOW <text>` (cuts off what it's saying),
+`HUSH`, `RATE <-10..10>`, `LISTEN ON`, `LISTEN OFF`. `while_speaking` is true for anything
+heard while it was talking (or 0.8 s after), and `said` is what it said in the last 2 s.
+Java then only accepts a confident command that doesn't sound like those words. Like `app.py`, it quits as soon as Java closes its
 stdin. To test it without a microphone, give it a WAV file:
 
 ```powershell
@@ -376,11 +386,14 @@ docs/images/                             screenshots from testing
 | "Better text reader not installed" or "(basic reader, ...)" | Run `vision_tracker\.venv\Scripts\python.exe -m pip install -r vision_tracker\requirements.txt`, then restart the app |
 | "OCR data (eng.traineddata) not found" | The new reader isn't running and the backup has no data: do the row above, or run `python scripts/download_assets.py` |
 | "No words found there" | More light, bring the text closer. Print or clear handwriting works; joined-up cursive and logos are hard |
-| It read the wrong word, or a lot of words | Hold your finger still under the word for half a second before pressing End, so it counts as pointing. If your hand wasn't seen, it reads the whole picture |
+| It read the wrong word, or a lot of words | Hold your finger still under the word until the green ring is full, so it counts as pointing. If your hand wasn't seen, it reads the whole picture |
 | "Voice commands don't work: no English speech recognizer" | Settings > Time & language > Speech: add English (United States) speech |
 | "Voice: the microphone sends no sound" | Use the space bar. To fix voice: Settings > **Windows sound settings**, pick the laptop microphone as the input, or set `POINTLEARN_MIC` to part of its name |
 | "Voice: listening" but it never hears you | Check the mic name in the sidebar and that its bars move when you talk. Privacy > Microphone: turn on "Let desktop apps access your microphone". In a quiet room, turn off Settings > "Ignore other talking" |
-| It ignores what you say | It doesn't listen while it's talking. Wait until it finishes, then speak |
+| It ignores what you say | While it's talking it only takes a clear "start", "end", "cancel", "repeat" or "help". Say just that word |
+| It stops before you're done | Turn off Settings > "Stop drawing by itself" and press the space bar when you're done |
+| The yellow dot loses your finger | Move your hand a bit away from the camera so it sees the whole hand, and stretch out your index finger |
+| "Dictionary server error (HTTP 403)" | The free dictionary site is blocking programs right now. Reading out loud still works |
 | No beeps | Read out loud is off in Settings, or there's no sound device |
 | `release version 21 not supported` | You're on an older Gradle setup; pull the latest `build.gradle`/`settings.gradle` (Java toolchain) and run `.\gradlew run` |
 | "No internet connection" | The dictionary needs internet. Words already looked up this session still work (cached) |

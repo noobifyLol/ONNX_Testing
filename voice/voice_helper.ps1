@@ -3,7 +3,8 @@
 # (System.Speech), so no downloads and it works offline
 # started by VoiceBridge.java, same idea as vision_tracker/app.py:
 #   stdout: 1 json line per event   {"type":"heard","text":"start","confidence":0.91,...}
-#   stdin:  1 command per line      SAY <text> | HUSH | RATE <-10..10> | LISTEN ON | LISTEN OFF
+#   stdin:  1 command per line      SAY <text> | NOW <text> | HUSH | RATE <-10..10> | LISTEN ON | LISTEN OFF
+#           (NOW = cut off whatever its saying)
 # quits by itself when java closes stdin
 #
 # test w/o a mic: -InputWav file.wav listens to a wav file instead and quits at the end
@@ -231,6 +232,8 @@ public static class PointLearnVoice
 {
     // ignore what we hear while talking + a bit after, or it hears itself say "start"
     const double EchoWindowMs = 800;
+    // words we said this long ago or less go along with "heard", java checks if its just our own voice
+    const double SaidWindowMs = 2000;
     const int LevelEveryMs = 250;
 
     static readonly object OutLock = new object();
@@ -239,6 +242,7 @@ public static class PointLearnVoice
     static SpeechRecognitionEngine Engine;
     static volatile bool Speaking;
     static long LastSpeechEndTicks;
+    static readonly Queue<KeyValuePair<long, string>> Said = new Queue<KeyValuePair<long, string>>();
     static long LastLevelTicks;
     static bool Listening;
     static readonly Dictionary<string, long> LastProblem = new Dictionary<string, long>();
@@ -265,6 +269,7 @@ public static class PointLearnVoice
                 Synth.SetOutputToDefaultAudioDevice();
                 Synth.Rate = Clamp(rate, -10, 10);
                 Synth.StateChanged += OnSynthState;
+                Synth.SpeakProgress += OnSpokenWord;
                 voiceName = Synth.Voice.Name;
             }
             catch (Exception e)
@@ -507,6 +512,16 @@ public static class PointLearnVoice
                         Synth.SpeakAsync(text);
                     }
                 }
+                else if (line.StartsWith("NOW "))
+                {
+                    string text = line.Substring(4).Trim();
+                    if (Synth != null && text.Length > 0)
+                    {
+                        Synth.SpeakAsyncCancelAll();
+                        Speaking = true;
+                        Synth.SpeakAsync(text);
+                    }
+                }
                 else if (line == "HUSH")
                 {
                     if (Synth != null) Synth.SpeakAsyncCancelAll();
@@ -549,6 +564,27 @@ public static class PointLearnVoice
         }
     }
 
+    // every word as the voice gets to it
+    static void OnSpokenWord(object sender, SpeakProgressEventArgs e)
+    {
+        lock (Said)
+        {
+            Said.Enqueue(new KeyValuePair<long, string>(DateTime.UtcNow.Ticks, e.Text));
+        }
+    }
+
+    static string JustSaid()
+    {
+        long oldest = DateTime.UtcNow.Ticks - (long) (SaidWindowMs * 10000);
+        lock (Said)
+        {
+            while (Said.Count > 0 && Said.Peek().Key < oldest) Said.Dequeue();
+            StringBuilder sb = new StringBuilder();
+            foreach (KeyValuePair<long, string> word in Said) sb.Append(sb.Length == 0 ? "" : " ").Append(word.Value);
+            return sb.ToString();
+        }
+    }
+
     static void OnRecognized(object sender, SpeechRecognizedEventArgs e)
     {
         double sinceSpeech = (DateTime.UtcNow.Ticks - Interlocked.Read(ref LastSpeechEndTicks)) / 10000.0;
@@ -557,7 +593,8 @@ public static class PointLearnVoice
         Emit("{\"type\":\"heard\",\"text\":" + Json(e.Result.Text)
                 + ",\"confidence\":" + e.Result.Confidence.ToString("0.00", CultureInfo.InvariantCulture)
                 + ",\"grammar\":" + Json(grammar)
-                + ",\"while_speaking\":" + Bool(echo) + "}");
+                + ",\"while_speaking\":" + Bool(echo)
+                + ",\"said\":" + Json(JustSaid()) + "}");
     }
 
     static void OnLevel(object sender, AudioLevelUpdatedEventArgs e)

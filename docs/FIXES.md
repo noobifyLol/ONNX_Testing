@@ -30,7 +30,7 @@ starting a selection.
 The selection state machine is:
 
 ```text
-IDLE -> COUNTDOWN -> DRAWING -> PROCESSING -> IDLE
+IDLE -> COUNTDOWN -> DRAWING -> (HAND_AWAY) -> PROCESSING -> IDLE
 ```
 
 The Start button, Space key, voice command `start`, and the fist/open-hand
@@ -38,9 +38,25 @@ gesture can begin a selection. The Start button, Space key, or voice command
 `end` can finish drawing immediately. A 20-second safety limit prevents a
 selection from running forever if the user never sends `end`.
 
-The gesture-start path can still use its configured drawing time. This keeps the
-gesture convenient while allowing button, keyboard, and voice selections to wait
-for the user's explicit End action.
+### Ending without a free hand (12/27/26)
+
+In the sixth laptop test one hand held the page and the other drew, so no hand was
+left to press End, and reaching for it added a stray line to the drawing.
+`SelectionController.whyDone()` now ends the drawing by itself when:
+
+| Reason | Rule |
+|---|---|
+| circle closed | the best loop is closed and at least 12% of the frame wide; ends 0.7 s later |
+| finger held still | the fingertip stayed within 4% of the frame width for 1.5 s (a ring fills up around it) |
+| hand went away | no drawing hand for 1.5 s, and a circle, a rest or a real stroke was drawn (otherwise 5 s) |
+| no hand seen | no drawing hand in the first 8 s: read the whole picture |
+
+For a circle the state becomes `HAND_AWAY` while the hand is still visible: the app
+says "Got it. Hand away." and copies the camera frame once the hand has been gone for
+0.5 s, or after 3 s. Of the frames from the last 0.4 s it keeps the sharpest one
+(largest differences between neighboring pixels inside the box), because a page held
+in the hand shakes. **Settings > Stop drawing by itself** turns the automatic ending
+off.
 
 ## 3. Pointing, circling, and no-hand selections
 
@@ -64,18 +80,29 @@ a 640 x 480 frame) and four of them read nothing.
 The exact rules in `SelectionController.classify()`:
 
 1. No trail points at all: read the whole frame.
-2. Look for a closed loop, starting from the end of the trail. A piece of the trail
+2. Look at every piece of the trail and keep the loop that encloses the most. A piece
    is a loop only if it comes back within 6% of the frame width of its start (or
    35% of the loop's own size for big loops), is at least 4% of the frame wide and
    tall, is at least 1.3 x (width + height) long, and encloses at least 30% of its
    bounding box (shoelace formula). A circle encloses about 79%; a line that goes
-   out and comes back encloses almost nothing, so it is not a loop.
+   out and comes back encloses almost nothing, so it is not a loop. A circle that is
+   most of the way around counts at half weight, and a gap lowers the score. Until
+   12/27/26 the *last* loop won, which was often the hand leaving the page.
 3. Find the resting point: every point from the last 0.5 s that lies within 4% of
    the frame width of the final fingertip. If the finger was still moving, there
    is none.
-4. A loop with no resting point outside it is **circled**: the box is that loop
-   plus 10 px. Anything else is **pointed**: a strip 22% of the frame width on each
-   side of the fingertip, 22% of the frame height above it and 3% below it.
+4. A loop is **circled**: the box is that loop plus 10 px. The exception is a finger
+   that then rested outside the loop for at least 1 s until the end. Anything else is
+   **pointed**: a strip 22% of the frame width on each side of the fingertip, 22% of
+   the frame height above it and 3% below it. If the hand left without ever resting,
+   everything it moved over is the box.
+
+For a circle, `AppWindow.readSelection()` reads an area about 35% wider and 15% taller
+on each side, so words at the edge are not cut in half. `TextReader.circledWords()`
+then keeps the words whose center is inside the circle's box or that are at least 40%
+covered. When three or more lines are touched, it keeps those lines whole if at least
+30% of the line is covered. The green box then shrinks or grows to the words that were
+read.
 
 If OCR finds nothing in the box, `AppWindow.readSelection()` reads the whole frame
 as a backup. A pointed selection keeps the word closest to the fingertip; a circled
@@ -233,7 +260,45 @@ word choices were taken out of the spoken flow at the user's request. The meanin
 is still shown on screen, and is read aloud only if **Settings > Also read the
 meaning of a pointed word** is on (off by default).
 
+**Hearing the user over itself (12/27/26).** The countdown words were queued. Each took
+about 1.3 s to say but only 1 s to count, so "go" came one to two seconds late, and
+Java ignored everything heard while the app was talking, including a clear "end"
+(0.91). Two changes fixed this:
+
+1. The helper's new command `NOW <text>` cancels the current speech and says the text
+   at once. Measured, each countdown word now starts about 0.15 s after it is sent.
+2. Each `heard` message carries `said`, the words the app spoke in the last 2 s
+   (from the synthesizer's `SpeakProgress` event). While the app talks,
+   `VoiceCommands.parseWhileTalking()` accepts a command only from the command grammar,
+   with at least 0.8 confidence, and only if the app did not just say a similar word.
+
 ## 6. Python camera-process reliability
+
+### Following the hand that draws (12/27/26)
+
+The palm model scored the hand holding the page about 0.8 and the drawing hand only
+0.35 to 0.55. The old tracker needed 0.6 and used only the best hit, so it often
+followed the holding hand. `HandTracker` in `app.py` now:
+
+1. accepts palms from 0.35 and follows up to three hands at once;
+2. searches the whole picture and its left and right parts in turn, so a hand close
+   to the camera is still found;
+3. scores each hand with `pointing_finger()`: a drawing hand has a straight index (or
+   middle) finger that reaches out of the palm, a holding hand has curled fingers;
+4. lets a hand draw only after it has pointed for several frames, and stays with it
+   until it clearly stops pointing.
+
+Each frame message has `"drawing": true` or `false`. Only a drawing hand adds to the
+trail. The holding hand is shown as a thin gray skeleton. On the frames of the user's
+recording, frames where the holding hand drew went from 83 of 135 to 0.
+
+The first version of this slowed the camera to 11 frames per second in a live test, because
+the search ran on every frame and ONNX Runtime kept 5.5 of the laptop's 8 cores busy. The
+search now runs on a background thread (`look()` starts it, `add_found()` picks up the
+result), and each model gets two threads that do not spin while waiting. With half the
+cores busy, the recorded frames went from 13 to 30 frames per second.
+
+### Process handling
 
 `PythonBridge` starts `vision_tracker/app.py` and reads its JSON output on a
 background thread. A second thread drains stderr so diagnostic output cannot fill
@@ -274,7 +339,19 @@ encryption, and other core behavior. Run them from the project directory with:
 .\gradlew.bat test
 ```
 
-All 39 tests pass on the development PC with `rapidocr` available. The three added on
+On the laptop (12/27/26) all 51 tests pass, including the handwriting test that needs
+`rapidocr`. The user's screen recording was also played
+through the real `app.py` and the real window, pressing only Start: both drawings ended
+by themselves and their boxes were on the page. The Tesseract backup could not read the
+small worksheet text. `rapidocr` is installed on the laptop now. From the recording
+it gets only about 20 of the page's 131 words right, because the recording is smaller and
+compressed. On four generated pages with the same letter size it read 37 to 51% of the
+words at the recording's quality and 96 to 98% at the quality the app gets from the camera.
+In a live test the same day it read "DEER PARK" from a bottle and "CLOROX DISINFECTING
+WIPES" from a label at 99 to 100% confidence, but got most of the label's small print wrong. The
+dictionary service currently answers HTTP 403 (a bot check), so meanings do not load.
+
+Earlier results: all 39 tests of 12/23/26 passed on the development PC with `rapidocr` available. The three added on
 12/23/26 cover the reader's answers, falling back when it is missing, and reading a
 hand-drawn "CAT" (skipped when `rapidocr` is not installed). The whole window was also run off screen with `--fake` (a
 simulated camera), pressing Start and End through the same code the button and
@@ -284,6 +361,6 @@ read it at 100% with the new reader, and at 96% with the Tesseract backup.
 On the laptop (12/20/26, fourth test) the app picked the real microphone, a
 circled selection was read through the whole-frame backup, and the words were
 read aloud. Still open: OCR misspells some words it reads out ("magniude",
-"thai"), and a spoken "start" or "end" has not yet appeared in a log. The new reader has not been
-run on the laptop with its real camera yet.
+"thai"), and a spoken "start" has not yet appeared in a log (a spoken "done" ended a drawing on
+12/27/26).
 

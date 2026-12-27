@@ -715,6 +715,198 @@ tested: `readsHandwritingLikeTheClassroomVideo` reads 2 pictures in a row
 
 ---
 
+## 12/27/26 - follows the hand that HOLDS the page, not the one that draws
+
+what happened: 6th laptop test, screen recording. held a worksheet up w/ 1 hand and drew w/ the other. as soon as the drawing hand left (to click End) the dot jumped to the hand holding the page and kept drawing w/ that one
+
+old version, 10 s into the video. the drawing hand is gone, the dot sits on the holding hand (face covered on purpose):
+
+![dot on the hand that holds the page](images/2026-12-27-tracks-holding-hand.jpg)
+
+why:
+- the palm model likes the holding hand better: score ~0.8, the drawing hand only 0.35-0.55. the limit was 0.6 and only the best one got used, so the drawing hand never had a chance
+- nothing checked if a hand is pointing at all
+- 2nd try: hand super close to the camera, it followed the wrong finger
+
+fix (`HandTracker` in `app.py`): follows up to 3 hands and picks the one w/ a straight finger sticking out (`pointing_finger`). holding hand = curled fingers = never draws, its skeleton is thin + gray now. sends `"drawing": true/false` to java, only `true` makes the trail
+
+tested on the video frames (marked where the fingertip really is, 15 fps):
+
+| | old | new |
+|---|---|---|
+| 1st try (124 frames): right / near / wrong / not seen | 90 / 7 / 12 / 5 | 90 / 7 / **0** / 17 |
+| hand gone, holding hand drew (135 frames) | 83 | **0** |
+| 2nd try, super close: right / near / wrong / not seen | 4 / 4 / 17 / 21 | 20 / 1 / 13 / 12 |
+| hand gone again, false hand (144 frames) | 141 | **0** |
+| 30 starts from nothing, right finger found | 13 | 24 |
+
+(checked again after the 11 fps fix below: 85 / 4 / 0 / 25, 0, 20 / 0 / 13 / 13, 0, 23)
+
+test: `holdingHandDoesntDraw`
+
+still open: 2nd try is only half fixed. when the hand is so close that the wrist is out of the picture it still loses the finger. keep the drawing hand a bit further away
+
+---
+
+## 12/27/26 - start and end are hard to use
+
+what happened: 1 hand holds the page, the other one draws, so theres no hand left for End. leaving to click it also ruined the drawing. saying "end" got ignored
+
+log: `heard "end" 0.91 commands - ignored, app was talking` (5 times "start"/"end" like that)
+
+why:
+- End needed a click, key or voice every time
+- "3, 2, 1, go" got queued up. every number takes 1.3 s to say but only 1 s to count, so "go" came 1-2 s late, and the app doesnt listen while it talks
+- the error message took 9 s to read out, deaf that whole time
+
+fix:
+- it ends by itself: circle closed, or finger held still 1.5 s (a green ring fills up around the fingertip), or the hand went away. Settings > "Stop drawing by itself" turns it off. space / "end" still work
+- after a circle: 3 quick beeps + "Got it. Hand away.", waits till the hand is gone (max 3 s) and then takes the picture, the sharpest one of the last 0.4 s
+- `NOW <text>` in `voice_helper.ps1` cuts off whatever its saying. measured: numbers come 0.15 s after they should
+- "start"/"end" work while its talking if its sure (0.8+) and it didnt just say a similar word itself (`parseWhileTalking`)
+- shorter welcome + errors out loud, the long text is on the screen
+
+nobody pressed End here, it noticed the circle (new version playing the same video, face covered):
+
+![Got it! Take your hand away](images/2026-12-27-hand-away.jpg)
+
+tested: `stopsByItselfWhenTheFingerIsHeldStill`, `circleWaitsForTheHandToGoAway`, `commandsWorkWhileTheAppTalks`. gave the voice helper a wav w/ "end" and "start" while it was talking: heard both (0.86, 0.88), before that they got thrown away
+
+live (7th test): saying "done" (0.71) ended a drawing. still open: nobody said "start" to it yet
+
+---
+
+## 12/27/26 - box doesnt cover the text / finds nothing
+
+what happened: 1st try the box was a flat strip over the ceiling (`282,218 502x91`), nothing read. 2nd try it was way too big (`171,73 876x439`) and read "rom from are pour You ard of are be rol"
+
+why:
+- it took the LAST loop in the trail. the last one was the hand leaving, not the circle
+- the box cut words in half at the edges
+- the finger was still in front of the text
+
+fix:
+- `findLoop` takes the loop w/ the most inside. an almost closed circle counts too
+- reads a bit more than the box, then keeps the words that are mostly inside (`circledWords`). 3+ lines circled = reads the whole lines
+- the green box snaps to the words it really read
+
+tested: played the same video thru the real window + real `app.py`, only pressed Start:
+
+| | old box | new box |
+|---|---|---|
+| 1st try | ceiling | on the page, ended by itself after 8.5 s |
+| 2nd try | half the picture | left half of the page (finger got lost, see above) |
+
+tests: `circleWinsOverTheHandLeaving`, `almostClosedCircleCounts`, `trailFromTheVideoCoversThePage` (the real trail from the video), `circledWordsArentCutOff`
+
+---
+
+## 12/27/26 - bugs I made while fixing that
+
+- a finished circle didnt count as finished. why: a circle w/ a piece missing got a better score than the full one bc its box is smaller. fix: a gap costs points. test: `circleWaitsForTheHandToGoAway`
+- stopped after a tiny squiggle and read "ang". why: camera lost the hand for 1 s right after go = "hand went away". fix: only counts if something was really drawn, otherwise it waits 5 s. test: `losingTheHandForAMomentDoesntEndIt`
+- ended the moment the hand came back ("finger held still"). why: the 2 s the camera didnt see the hand counted as holding still. the test above only caught it sometimes (13 of 18 runs went wrong). fix: resting stops counting at a gap over 0.6 s, now 18 of 18 right. test: `timeWithoutAHandIsntHoldingStill`
+- status text on the right was cut off. why: swing makes html px 1.3x bigger. fix: 230 instead of 300
+
+---
+
+## 12/27/26 - worksheet text doesnt get read right (new reader installed now)
+
+what happened: box is right now, but the words arent. 1st try: nothing. 2nd try: "tar the"
+
+log: `Better text reader not installed, run: pip install -r vision_tracker/requirements.txt (No module named 'rapidocr')`
+
+why: the new reader from 12/23 was never installed on the laptop, so its still tesseract. letters on the worksheet are only ~10 px tall and tesseract cant do that
+
+fix: installed it on the laptop (rapidocr 3.10.1 + the 14 packages it needs)
+
+tested on the worksheet, sharpest pictures from the video: finds the right lines but most words come out almost right ("For exampie", "ratevan and imporani"), only ~20 of 131 words really right
+
+why its still bad there: the video itself. screen recording made the picture 0.8x as big and squeezed it, letters are only ~7 px. so I made fake pages w/ the same letter size (4 pages, uneven light, noise, a bit tilted):
+
+| same page, new reader | right words | junk |
+|---|---|---|
+| as bad as the video | 37-51% | 28-43% |
+| how the app gets it from the camera | 96-98% | 1-2% |
+
+so live it should work. making the picture bigger first only helped on the bad ones, so I left that alone. the webcam cant do more than 1280x720 (asked for 1920x1080, got 1280x720)
+
+still open: the worksheet itself not tried live w/ the new reader yet
+
+---
+
+## 12/27/26 - 7th laptop test, new reader works live (bottle + wipes)
+
+what happened: real camera, real hands. big words get read right and out loud. 7 tries:
+
+| try | how it ended | read |
+|---|---|---|
+| water bottle, circled | by itself (hand went away) | DEER PARK ERCAR OPRING WATER |
+| water bottle, circled | by itself (hand went away) | DEER PARK |
+| no hand seen | by itself after 8 s | nothing |
+| no hand seen | by itself after 8 s | nothing |
+| clorox wipes, circled | End pressed after ~5 s | CLOROX DISINFECTING WIPES + 10 small words, mostly wrong |
+| clorox wipes, whole picture | End pressed after ~2 s | CLOROX DISINFECTING WIPES |
+| pointed at the top edge | said "done" | nothing |
+
+screenshot (face covered). the label says "Kills Cold & Flu Viruses", "Kills bacteria"...:
+
+![CLOROX DISINFECTING WIPES read right, small print wrong](images/2026-12-27-clorox-live.jpg)
+
+log:
+```
+ocr words: [CLOROX(100), DISINFECTING(100), WIPES(99), Coie(74), Flu(82), Viruses(63), barteria(76), juss(78), uncond(76), apa(87), thar(90), can(91), caust(74)]
+heard "done" 0.71 commands -> END
+bad json from helper, skipped: ... Unterminated string
+```
+
+(the bad json is only from closing the window in the middle of a picture, harmless)
+
+still open:
+- small print on round things comes out wrong. big words are 99-100 sure, the wrong ones mostly 74-91
+- 2 tries didnt see the hand at all
+- nobody said "start", all starts were by key or button. "end" (0.86) was heard too but no drawing was running then ("Say start first")
+- reading took 1-6 s. part of that was my own tests running on the laptop at the same time
+
+---
+
+## 12/27/26 - only 11 fps (my new hand tracking)
+
+what happened: screenshot from the 7th test says 11 fps, it was ~31 before. drawing gets jumpy
+
+why:
+- looking for hands ran on every frame while no finger was drawing, and the picture waited for it
+- onnxruntime takes all cores and keeps them spinning while it waits: 5.5 of 8 cores. so when the reader or the voice needs the cpu too, everything gets slow
+
+fix (`vision_tracker/app.py`): the hand search runs in the background, and the models get 2 threads that dont spin
+
+measured w/ the video frames, camera speed is 30:
+
+| | before | now |
+|---|---|---|
+| hand in the picture but not drawing | 18 fps, 5.5 cores | 30 fps, 1.3 cores |
+| same, 4 of 8 cores busy w/ something else | 13 fps | 30 fps |
+| drawing, 4 of 8 cores busy | 17 fps | 30 fps |
+| real webcam, nobody in front | 29 fps | 30 fps |
+
+it finds the hand about as well as before: right finger in the super close try 43% before, 46% now (4 runs each)
+
+2 things went wrong on the way: checking a found hand only on the newest picture lost fast hands, and checking it on both let a bad fit draw too soon (18 wrong frames). now it checks both but counts it once
+
+still open: not tried live w/ a real hand yet
+
+---
+
+## 12/27/26 - OPEN: no meanings, dictionary says 403
+
+error: `Dictionary server error (HTTP 403).`
+
+why: dictionaryapi.dev put a "are you human" check (cloudflare) in front of the api, programs cant get thru. same w/ curl, so its not our code
+
+fix: none yet. reading out loud doesnt need it. if it stays like that we need another dictionary
+
+---
+
 ## template
 
 ```

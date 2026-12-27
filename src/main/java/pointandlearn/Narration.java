@@ -14,18 +14,19 @@ public final class Narration {
 
     public static String welcome(boolean listening) {
         if (listening) {
-            return "Point and Learn is ready. Hold a page up to the camera. Press the space bar, or say start. "
-                    + "After go, point just under a word, then press the space bar again, or say end. "
-                    + "I will read it out loud.";
+            return "Point and Learn is ready. Hold up a page, and press the space bar, or say start. "
+                    + "After go, hold your finger under a word, or circle some text. I will read it out loud.";
         }
-        return "Point and Learn is ready. Hold a page up to the camera and press the space bar. "
-                + "After go, point just under a word, then press the space bar again. I will read it out loud.";
+        return "Point and Learn is ready. Hold up a page, and press the space bar. "
+                + "After go, hold your finger under a word, or circle some text. I will read it out loud.";
     }
 
     public static String help() {
         return "Press the space bar, or say start. Wait for three, two, one, go. "
-                + "Point just under a word to hear that word, or circle some text to hear all of it. "
-                + "Then press the space bar again, or say end. "
+                + "Hold your finger still just under a word to hear that word. "
+                + "Or draw a circle around some text, and take your hand away, to hear all of it. "
+                + "You can hold the page with your other hand. "
+                + "It stops by itself. To stop it sooner, press the space bar again, or say end. "
                 + "If I can't see your hand, I read everything the camera sees. "
                 + "Press R or say repeat to hear it again. Press escape or say cancel to stop. "
                 + "A high beep means I can see your hand. A low beep means I lost it.";

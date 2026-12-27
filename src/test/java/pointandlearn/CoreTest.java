@@ -216,6 +216,14 @@ class CoreTest {
         assertFalse(bridge.toPointResult(m).holding());
         m.handFound = true;
         assertEquals(200, bridge.toPointResult(m).x()); // queue cleared when hand lost
+        assertTrue(bridge.toPointResult(m).drawing()); // helper didnt say = counts as drawing
+        // 12/27: the hand that holds the page is a hand, but it doesnt draw
+        m.drawing = false;
+        m.tip = new double[]{700, 240};
+        PointResult holds = bridge.toPointResult(m);
+        assertTrue(holds.holding());
+        assertFalse(holds.drawing());
+        assertEquals(700, holds.x()); // not averaged with the other hand
     }
 
     // ------------------------------------------------------------- Voice
@@ -239,6 +247,20 @@ class CoreTest {
         assertNull(VoiceCommands.parse("save it for the end of class", 0.84, "dictation"));
         assertNull(VoiceCommands.parse("hello", 0.94, "dictation")); // not "help"
         assertNull(VoiceCommands.parse("and", 0.20, "dictation"));
+    }
+
+    @Test
+    void commandsWorkWhileTheAppTalks() {
+        // 12/27 log: "end" 0.91 - ignored, app was talking
+        assertEquals(VoiceCommands.Action.END,
+                VoiceCommands.parseWhileTalking("end", 0.91, "commands", "Print or clear writing works").action());
+        assertEquals(VoiceCommands.Action.START, VoiceCommands.parseWhileTalking("start", 0.93, "commands", "").action());
+        // could be our own voice coming back thru the mic
+        assertNull(VoiceCommands.parseWhileTalking("end", 0.91, "commands", "I can't see your hand"));
+        assertNull(VoiceCommands.parseWhileTalking("start", 0.95, "commands", "or say start After"));
+        // not sure enough, or just talking
+        assertNull(VoiceCommands.parseWhileTalking("end", 0.70, "commands", ""));
+        assertNull(VoiceCommands.parseWhileTalking("and", 0.90, "dictation", ""));
     }
 
     @Test
@@ -275,8 +297,8 @@ class CoreTest {
             }
 
             @Override
-            public void onHeard(String text, double confidence, String grammar, boolean whileSpeaking) {
-                got.add(text + " " + confidence + " " + grammar + " " + whileSpeaking);
+            public void onHeard(String text, double confidence, String grammar, boolean whileSpeaking, String justSaid) {
+                got.add(text + " " + confidence + " " + grammar + " " + whileSpeaking + " " + justSaid);
             }
 
             @Override
@@ -296,12 +318,12 @@ class CoreTest {
         });
         bridge.handleLine("{\"type\":\"ready\",\"listening\":true,\"speaking\":true,\"recognizer\":\"x\",\"voice\":\"David\","
                 + "\"mic\":\"Microphone Array (Intel\u00ae Smart\"}");
-        bridge.handleLine("{\"type\":\"heard\",\"text\":\"start\",\"confidence\":0.97,\"grammar\":\"commands\",\"while_speaking\":false}");
+        bridge.handleLine("{\"type\":\"heard\",\"text\":\"start\",\"confidence\":0.97,\"grammar\":\"commands\",\"while_speaking\":true,\"said\":\"two one\"}");
         bridge.handleLine("{\"type\":\"level\",\"value\":42}");
         bridge.handleLine("{\"type\":\"signal\",\"problem\":\"NoSignal\"}");
         bridge.handleLine("{\"type\":\"error\",\"message\":\"no mic\"}");
         bridge.handleLine("not json");
-        assertEquals(List.of("ready true David Microphone Array (Intel\u00ae Smart", "start 0.97 commands false",
+        assertEquals(List.of("ready true David Microphone Array (Intel\u00ae Smart", "start 0.97 commands true two one",
                 "level 42", "mic NoSignal", "error no mic"), got);
         assertEquals("one two three", VoiceBridge.oneLine("one\r\ntwo\tthree "));
     }
@@ -393,10 +415,213 @@ class CoreTest {
             pts.add(new Point((int) (300 + 120 * Math.cos(a)), (int) (200 + 50 * Math.sin(a))));
         }
         line(pts, 420, 200, 900, 550, 15);
-        rest(pts, 900, 550, 20);
+        rest(pts, 900, 550, 34); // 1.1 s still
         SelectionController.Shape shape = SelectionController.classify(pts, times(pts.size()), 1280, 720);
         assertEquals(SelectionController.Kind.POINTED, shape.kind());
         assertTrue(shape.aim().distance(new Point(900, 550)) < 3);
+    }
+
+    @Test
+    void leavingAfterPointingStillReadsTheWord() {
+        // the hand has to go away at some point, the last pts are just it leaving
+        List<Point> pts = new ArrayList<>();
+        line(pts, 100, 700, 600, 380, 15);
+        rest(pts, 600, 380, 25);
+        line(pts, 600, 380, 20, 700, 8);
+        SelectionController.Shape shape = SelectionController.classify(pts, times(pts.size()), 1280, 720, true);
+        assertEquals(SelectionController.Kind.POINTED, shape.kind());
+        assertTrue(shape.aim().distance(new Point(600, 380)) < 5, shape.aim().toString());
+    }
+
+    @Test
+    void circleWinsOverTheHandLeaving() {
+        // 12/27 video, 1st try: circle was fine, then the hand left to press End. box = flat strip over the ceiling
+        List<Point> pts = new ArrayList<>();
+        for (int i = 0; i <= 50; i++) {
+            double a = 2 * Math.PI * i / 50;
+            pts.add(new Point((int) (680 + 200 * Math.cos(a)), (int) (330 + 90 * Math.sin(a))));
+        }
+        line(pts, 880, 330, 640, 245, 8);
+        line(pts, 640, 245, 290, 230, 10);
+        line(pts, 290, 230, 780, 250, 10); // this went back and forth
+        SelectionController.Shape shape = SelectionController.classify(pts, times(pts.size()), 1280, 720, true);
+        assertEquals(SelectionController.Kind.CIRCLED, shape.kind());
+        Rectangle box = SelectionController.boundingBox(pts.subList(shape.from(), shape.to() + 1), 0, 1280, 720);
+        assertTrue(box.contains(new Rectangle(500, 250, 360, 160)), box.toString()); // circle is 480-880, 240-420
+    }
+
+    @Test
+    void almostClosedCircleCounts() {
+        List<Point> pts = new ArrayList<>();
+        for (int i = 0; i <= 40; i++) {
+            double a = 1.5 * Math.PI * i / 40; // 3/4 of the way around
+            pts.add(new Point((int) (600 + 150 * Math.cos(a)), (int) (350 + 80 * Math.sin(a))));
+        }
+        assertEquals(SelectionController.Kind.CIRCLED,
+                SelectionController.classify(pts, times(pts.size()), 1280, 720).kind());
+        assertFalse(SelectionController.isClosedCircle(pts, 1280), "not done yet, dont stop by itself");
+        for (int i = 1; i <= 12; i++) {
+            double a = 1.5 * Math.PI + 0.5 * Math.PI * i / 12;
+            pts.add(new Point((int) (600 + 150 * Math.cos(a)), (int) (350 + 80 * Math.sin(a))));
+        }
+        assertTrue(SelectionController.isClosedCircle(pts, 1280));
+    }
+
+    // fingertip in the 12/27 video, 2nd try: frame (15 fps), x, y. finger went around the whole page
+    private static final int[] VIDEO_TRAIL = {
+            318, 576, 286, 319, 566, 281, 322, 564, 116, 340, 890, 407, 341, 860, 421, 342, 826, 491,
+            343, 859, 458, 344, 934, 365, 345, 871, 496, 346, 856, 503, 347, 913, 464, 348, 942, 442,
+            349, 950, 427, 350, 863, 454, 351, 949, 436, 352, 949, 437, 353, 951, 386, 355, 1014, 158,
+            356, 1028, 120, 357, 1000, 109, 358, 992, 80, 359, 896, 66, 360, 896, 64, 361, 849, 74,
+            366, 676, 127, 367, 708, 130, 368, 648, 138, 369, 625, 139, 370, 626, 137, 371, 612, 133,
+            372, 566, 128, 373, 534, 101, 374, 536, 103, 375, 524, 95, 376, 501, 109, 377, 487, 115,
+            378, 479, 126, 379, 461, 132};
+
+    @Test
+    void trailFromTheVideoCoversThePage() {
+        List<Point> pts = new ArrayList<>();
+        List<Long> times = new ArrayList<>();
+        for (int i = 0; i < VIDEO_TRAIL.length; i += 3) {
+            times.add(VIDEO_TRAIL[i] * 1000L / 15);
+            pts.add(new Point(VIDEO_TRAIL[i + 1], VIDEO_TRAIL[i + 2]));
+        }
+        SelectionController.Shape shape = SelectionController.classify(pts, times, 1280, 715, true);
+        assertEquals(SelectionController.Kind.CIRCLED, shape.kind());
+        Rectangle box = SelectionController.boundingBox(pts.subList(shape.from(), shape.to() + 1), 0, 1280, 715);
+        Rectangle page = new Rectangle(520, 100, 480, 290);
+        Rectangle both = box.intersection(page);
+        assertTrue(both.width * both.height > 0.75 * page.width * page.height, box.toString());
+        assertTrue(box.width * box.height < 2.2 * page.width * page.height, "not way too big: " + box);
+    }
+
+    @Test
+    void sharpestFrameWins() {
+        java.awt.image.BufferedImage sharp = new java.awt.image.BufferedImage(90, 60, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.image.BufferedImage blurry = new java.awt.image.BufferedImage(90, 60, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for (int x = 0; x < 90; x++) {
+            for (int y = 0; y < 60; y++) {
+                sharp.setRGB(x, y, x / 3 % 2 == 0 ? 0xffffff : 0);
+                blurry.setRGB(x, y, x / 3 % 2 == 0 ? 0x909090 : 0x707070);
+            }
+        }
+        Rectangle all = new Rectangle(0, 0, 90, 60);
+        assertTrue(SelectionController.sharpness(sharp, all) > 5 * SelectionController.sharpness(blurry, all));
+    }
+
+    @Test
+    void circledWordsArentCutOff() {
+        List<TextReader.WordBox> words = new ArrayList<>();
+        for (int line = 0; line < 4; line++) {
+            for (int i = 0; i < 6; i++) {
+                words.add(new TextReader.WordBox("w" + line + i, new Rectangle(100 + i * 60, 100 + line * 30, 50, 18), 95, line));
+            }
+        }
+        // sloppy circle over the middle of all 4 lines = the whole lines
+        assertEquals(24, TextReader.circledWords(words, new Rectangle(190, 90, 160, 130)).size());
+        // around 1 word = just that word, even if the circle cuts it a bit
+        assertEquals("w12", TextReader.joinText(TextReader.circledWords(words, new Rectangle(228, 126, 38, 25))));
+        assertEquals(List.of(), TextReader.circledWords(words, new Rectangle(600, 500, 50, 50)));
+        assertEquals(new Rectangle(95, 95, 360, 118), TextReader.around(words, 5, 1280, 720));
+    }
+
+    // plays frames into the controller like the camera does
+    private static List<String> play(int ms, java.util.function.IntFunction<PointResult> hand) throws Exception {
+        List<String> got = java.util.Collections.synchronizedList(new ArrayList<>());
+        SelectionController sc = new SelectionController(new SelectionController.Listener() {
+            @Override
+            public void onSelectionFinished(SelectionController.Selection selection) {
+                got.add(selection.kind().toString());
+            }
+
+            @Override
+            public void onSelectionFailed(String reason) {
+                got.add("failed");
+            }
+
+            @Override
+            public void onRepaint() {
+            }
+
+            @Override
+            public void onFinishedByItself(String why) {
+                got.add(why);
+            }
+
+            @Override
+            public void onHandAwayPlease() {
+                got.add("hand away please");
+            }
+        });
+        java.awt.image.BufferedImage frame = new java.awt.image.BufferedImage(1280, 720, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        sc.setCountdownSeconds(1);
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            sc.onFrame(frame, PointResult.noHand());
+            sc.start(true);
+        });
+        Thread.sleep(1100);
+        long start = System.currentTimeMillis();
+        int t;
+        while ((t = (int) (System.currentTimeMillis() - start)) < ms && sc.getState() != SelectionController.State.PROCESSING) {
+            PointResult p = hand.apply(t);
+            javax.swing.SwingUtilities.invokeAndWait(() -> sc.onFrame(frame, p));
+            Thread.sleep(25);
+        }
+        javax.swing.SwingUtilities.invokeAndWait(sc::cancel);
+        return got;
+    }
+
+    @Test
+    void stopsByItselfWhenTheFingerIsHeldStill() throws Exception {
+        assertEquals(List.of("finger held still", "POINTED"),
+                play(4000, t -> new PointResult(640, 360, true, null, List.of())));
+    }
+
+    @Test
+    void circleWaitsForTheHandToGoAway() throws Exception {
+        // around in 1.2 s, stays there till 2.6 s, then its gone
+        List<String> got = play(6000, t -> {
+            if (t > 2600) {
+                return PointResult.noHand();
+            }
+            double a = 2 * Math.PI * Math.min(1, t / 1200.0);
+            return new PointResult((int) (640 + 200 * Math.cos(a)), (int) (360 + 100 * Math.sin(a)), true, null, List.of());
+        });
+        assertEquals(List.of("circle closed", "hand away please", "CIRCLED"), got);
+    }
+
+    @Test
+    void timeWithoutAHandIsntHoldingStill() {
+        List<Point> pts = new ArrayList<>();
+        List<Long> times = new ArrayList<>();
+        for (int i = 0; i < 10; i++) { // 0.3 s, gone for 2 s, back for 0.3 s in the same spot
+            pts.add(new Point(900 + i, 500));
+            times.add(i < 5 ? i * 60L : 2000 + i * 60L);
+        }
+        assertEquals(240, SelectionController.restingTime(pts, times, 60));
+        assertEquals(null, SelectionController.lastRest(pts, times, 600, 60));
+    }
+
+    @Test
+    void losingTheHandForAMomentDoesntEndIt() throws Exception {
+        // 12/27 video, 2nd try: seen for 0.3 s, lost for 2 s, then it drew the circle
+        List<String> got = play(9000, t -> {
+            if (t < 300) {
+                return new PointResult(900 + t / 15, 500, true, null, List.of());
+            }
+            if (t < 2300 || t > 4200) {
+                return PointResult.noHand();
+            }
+            double a = 2 * Math.PI * Math.min(1, (t - 2300) / 1200.0);
+            return new PointResult((int) (640 + 200 * Math.cos(a)), (int) (360 + 100 * Math.sin(a)), true, null, List.of());
+        });
+        assertEquals("CIRCLED", got.get(got.size() - 1));
+        assertTrue(got.get(0).equals("circle closed"), got.toString());
+    }
+
+    @Test
+    void holdingHandDoesntDraw() throws Exception {
+        // 12/27 video: only the hand that holds the page is there. used to draw and select with it
+        assertEquals(List.of(), play(2500, t -> new PointResult(760, 240, true, false, null, List.of())));
     }
 
     @Test

@@ -5,8 +5,13 @@ import java.util.List;
 
 // where finger points for 1 frame
 // x y = smoothed fingertip (frame px), holding = hand in view + tracked
+// drawing = that hand is pointing. false = its the one holding the page, or a fist (12/27 video)
 // knuckle null if no hand, landmarks = all 21 pts for skeleton
-public record PointResult(int x, int y, boolean holding, Point knuckle, List<Point> landmarks) {
+public record PointResult(int x, int y, boolean holding, boolean drawing, Point knuckle, List<Point> landmarks) {
+
+    public PointResult(int x, int y, boolean holding, Point knuckle, List<Point> landmarks) {
+        this(x, y, holding, holding, knuckle, landmarks);
+    }
 
     // mediapipe landmark ids
     public static final int WRIST = 0;
@@ -16,7 +21,7 @@ public record PointResult(int x, int y, boolean holding, Point knuckle, List<Poi
     };
 
     public static PointResult noHand() {
-        return new PointResult(-1, -1, false, null, List.of());
+        return new PointResult(-1, -1, false, false, null, List.of());
     }
 
     public boolean hasLandmarks() {

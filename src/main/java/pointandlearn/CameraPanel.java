@@ -13,6 +13,7 @@ import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.geom.AffineTransform;
+import java.awt.geom.Arc2D;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.util.List;
@@ -96,26 +97,36 @@ public class CameraPanel extends JPanel {
 
     private void drawHand(Graphics2D g, float px) {
         List<Point> lm = point.landmarks();
+        // the hand that holds the page: only a thin gray skeleton, so you see which hand its following
+        boolean draws = point.drawing();
         if (point.hasLandmarks()) {
-            g.setStroke(new BasicStroke(3 * px, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            g.setColor(new Color(255, 255, 255, 170));
+            g.setStroke(new BasicStroke((draws ? 3 : 1.5f) * px, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.setColor(new Color(255, 255, 255, draws ? 170 : 90));
             for (int[] bone : BONES) {
                 Point a = lm.get(bone[0]);
                 Point b = lm.get(bone[1]);
                 g.drawLine(a.x, a.y, b.x, b.y);
             }
-            g.setColor(ACCENT);
+            g.setColor(draws ? ACCENT : new Color(190, 190, 190, 120));
             for (Point p : lm) {
-                fillCircle(g, p.x, p.y, 4 * px);
+                fillCircle(g, p.x, p.y, (draws ? 4 : 2.5f) * px);
             }
         }
-        if (point.holding()) {
+        if (draws) {
             g.setColor(TRAIL);
             fillCircle(g, point.x(), point.y(), 9 * px);
             g.setColor(Color.BLACK);
             g.setStroke(new BasicStroke(2 * px));
             g.drawOval(Math.round(point.x() - 9 * px), Math.round(point.y() - 9 * px),
                     Math.round(18 * px), Math.round(18 * px));
+            // ring fills up while the finger is held still, full = it reads the word
+            double still = selection.getState() == SelectionController.State.DRAWING ? selection.getRestProgress() : 0;
+            if (still > 0) {
+                g.setColor(BOX);
+                g.setStroke(new BasicStroke(6 * px, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.draw(new Arc2D.Double(point.x() - 24 * px, point.y() - 24 * px, 48 * px, 48 * px,
+                        90, -360 * still, Arc2D.OPEN));
+            }
         }
     }
 
@@ -160,13 +171,14 @@ public class CameraPanel extends JPanel {
                 drawBanner(g, "Get ready to point at a word...");
             }
             case DRAWING -> {
-                drawBanner(g, selection.isWaitingForEnd()
+                drawBanner(g, selection.isWaitingForEnd() && !selection.isEndsByItself()
                         ? "Point under a word (or circle text), then press Space"
-                        : "Point under a word, or circle text");
+                        : "Hold your finger under a word, or circle some text");
                 int barWidth = (int) (getWidth() * (1 - selection.getDrawingProgress()));
                 g.setColor(TRAIL);
                 g.fillRect(0, getHeight() - 8, barWidth, 8);
             }
+            case HAND_AWAY -> drawBanner(g, "Got it! Take your hand away");
             case PROCESSING -> drawBanner(g, "Reading text...");
             default -> drawHint(g, "Press Space (or say \"start\") to read something");
         }

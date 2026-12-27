@@ -14,8 +14,12 @@ import java.awt.image.DataBufferByte;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 // backup ocr w/ tess4j, only used if ocr.py (OcrBridge) isnt there. word cleanup here is used by both
 // needs eng.traineddata, checks ./tessdata, TESSDATA_PREFIX, normal install spots
@@ -41,8 +45,11 @@ public class TextReader {
     public static final float MIN_CONFIDENCE = 55f;
     public static final float MIN_SHORT_CONFIDENCE = 75f; // 1-2 letter words
 
-    // 1 word + where it is in the crop
-    public record WordBox(String text, Rectangle box, float confidence) {
+    // 1 word + where it is in the crop. line = words with the same number are on the same line, -1 = dont know
+    public record WordBox(String text, Rectangle box, float confidence, int line) {
+        public WordBox(String text, Rectangle box, float confidence) {
+            this(text, box, confidence, -1);
+        }
     }
 
     private final Tesseract tesseract = new Tesseract();
@@ -262,7 +269,7 @@ public class TextReader {
             for (String word : extractWords(w.text())) {
                 float needed = word.length() <= 2 ? MIN_SHORT_CONFIDENCE : MIN_CONFIDENCE;
                 if (w.confidence() >= needed) {
-                    out.add(new WordBox(word, w.box(), w.confidence()));
+                    out.add(new WordBox(word, w.box(), w.confidence(), w.line()));
                 }
             }
         }
@@ -319,7 +326,56 @@ public class TextReader {
     // same word moved from crop px to frame px
     public static WordBox shift(WordBox w, int dx, int dy) {
         Rectangle b = w.box();
-        return new WordBox(w.text(), new Rectangle(b.x + dx, b.y + dy, b.width, b.height), w.confidence());
+        return new WordBox(w.text(), new Rectangle(b.x + dx, b.y + dy, b.width, b.height), w.confidence(), w.line());
+    }
+
+    // the words they circled. nobody circles neatly (12/27 video), so:
+    //   a word counts if its middle is inside the box, or a good part of it is covered
+    //   circled a block of text (3+ lines) = those lines are read whole, not cut off at both ends
+    public static List<WordBox> circledWords(List<WordBox> words, Rectangle circle) {
+        Set<WordBox> inside = new HashSet<>();
+        Map<Integer, Rectangle> lines = new HashMap<>();
+        Set<Integer> touched = new HashSet<>();
+        for (WordBox w : words) {
+            Rectangle b = w.box();
+            Rectangle covered = b.intersection(circle);
+            boolean in = circle.contains(b.getCenterX(), b.getCenterY())
+                    || !covered.isEmpty() && covered.width * (double) covered.height >= 0.4 * b.width * b.height;
+            if (in) {
+                inside.add(w);
+            }
+            if (w.line() >= 0) {
+                lines.merge(w.line(), new Rectangle(b), Rectangle::union);
+                if (in) {
+                    touched.add(w.line());
+                }
+            }
+        }
+        List<WordBox> out = new ArrayList<>();
+        for (WordBox w : words) {
+            boolean wholeLine = false;
+            if (touched.size() >= 3 && touched.contains(w.line())) {
+                Rectangle line = lines.get(w.line());
+                wholeLine = line.intersection(circle).width >= 0.3 * line.width;
+            }
+            if (wholeLine || inside.contains(w)) {
+                out.add(w);
+            }
+        }
+        return out;
+    }
+
+    // 1 box around all of them + a bit of space, null if there are none
+    public static Rectangle around(List<WordBox> words, int space, int frameWidth, int frameHeight) {
+        Rectangle all = null;
+        for (WordBox w : words) {
+            all = all == null ? new Rectangle(w.box()) : all.union(w.box());
+        }
+        if (all != null) {
+            all.grow(space, space);
+            all = all.intersection(new Rectangle(0, 0, frameWidth, frameHeight));
+        }
+        return all;
     }
 
     // word they pointed at: closest to the fingertip, words below the finger count double

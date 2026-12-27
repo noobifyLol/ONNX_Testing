@@ -42,7 +42,6 @@ import java.awt.GridLayout;
 import java.awt.Image;
 import java.awt.Insets;
 import java.awt.KeyboardFocusManager;
-import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -128,6 +127,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     private final JSpinner countdownSpinner = new JSpinner(new SpinnerNumberModel(3, 1, 60, 1));
     private final JSpinner drawingSpinner = new JSpinner(new SpinnerNumberModel(3, 1, 15, 1));
     private final JCheckBox gestureBox = new JCheckBox("Start a selection with a gesture (make a fist, then open your hand)");
+    private final JCheckBox endsByItselfBox = new JCheckBox("Stop drawing by itself (finger held still, circle closed or hand gone)");
     private final JCheckBox voiceCommandsBox = new JCheckBox("Voice commands: say \"start\" and \"end\" (uses the microphone)");
     private final JCheckBox readAloudBox = new JCheckBox("Read the text and messages out loud (+ beeps for your hand)");
     private final JCheckBox readMeaningBox = new JCheckBox("Also read the meaning of a pointed word (needs internet)");
@@ -157,7 +157,8 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         this.settingsFile = dataDir.resolve("settings.properties");
         this.bridge = new PythonBridge(projectDir, helperArgs, this);
         this.voice = new VoiceBridge(projectDir, this);
-        this.ocr = new OcrBridge(projectDir, message -> SwingUtilities.invokeLater(() -> setStatus(message, true)));
+        this.ocr = new OcrBridge(projectDir, message -> SwingUtilities.invokeLater(() -> setStatus(message, true,
+                "The better text reader is not installed, so small print and handwriting come out wrong.")));
 
         tabs.addTab("Camera", buildCameraTab());
         tabs.addTab("Vocab notebook", buildNotebookTab());
@@ -228,8 +229,8 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         definitionArea.setEditable(false);
         definitionArea.setFont(definitionArea.getFont().deriveFont(14f));
         definitionArea.setText("Press the space bar (or the Start button, or say \"start\"). "
-                + "After 3-2-1-go, point just under a word, or circle some text, then press the space bar "
-                + "again (or say \"end\"). It reads the text out loud. "
+                + "After 3-2-1-go, hold your finger still just under a word, or draw a circle around some text. "
+                + "It stops by itself and reads the text out loud. You can hold the page with your other hand.\n\n"
                 + "If it can't see your hand, it reads everything the camera sees.");
         JScrollPane defScroll = new JScrollPane(definitionArea);
         defScroll.setPreferredSize(new Dimension(330, 180));
@@ -341,6 +342,8 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         c.gridy = y++;
         c.gridwidth = 2;
         form.add(gestureBox, c);
+        c.gridy = y++;
+        form.add(endsByItselfBox, c);
         c.gridwidth = 1;
 
         countdownSpinner.addChangeListener(e -> {
@@ -349,6 +352,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         });
         drawingSpinner.addChangeListener(e -> applySettings());
         gestureBox.addActionListener(e -> applySettings());
+        endsByItselfBox.addActionListener(e -> applySettings());
 
         y = section(form, c, y, "Voice (for blind and low-vision users)");
         for (JCheckBox box : new JCheckBox[]{voiceCommandsBox, readAloudBox, readMeaningBox, ignoreTalkBox}) {
@@ -552,13 +556,21 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
             return;
         }
         lastSpoken = text;
+        if (readAloudBox.isSelected() && voice.isRunning()) {
+            voice.say(text);
+        }
+    }
+
+    // the text they pointed at: right now + kept for "repeat"
+    private void speakResult(String text) {
+        lastSpoken = text;
         speakCue(text);
     }
 
-    // read out loud but dont keep for "repeat" (3 2 1 go, "reading")
+    // read out loud right now (cuts off whatever its saying), not kept for "repeat" (3 2 1 go, "reading")
     private void speakCue(String text) {
         if (readAloudBox.isSelected() && voice.isRunning()) {
-            voice.say(text);
+            voice.sayNow(text);
         }
     }
 
@@ -586,11 +598,13 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
 
     // reader thread not swing
     @Override
-    public void onHeard(String text, double confidence, String grammar, boolean whileSpeaking) {
-        VoiceCommands.Command command = VoiceCommands.parse(text, confidence, grammar);
+    public void onHeard(String text, double confidence, String grammar, boolean whileSpeaking, String justSaid) {
+        VoiceCommands.Command command = whileSpeaking
+                ? VoiceCommands.parseWhileTalking(text, confidence, grammar, justSaid)
+                : VoiceCommands.parse(text, confidence, grammar);
         String what = String.format("heard \"%s\" %.2f %s", text, confidence, grammar);
-        if (whileSpeaking) {
-            AppLog.info(what + " - ignored, app was talking");
+        if (whileSpeaking && command == null) {
+            AppLog.info(what + " - ignored, app was talking (\"" + justSaid + "\")");
             return;
         }
         AppLog.info(what + (command == null ? " - not a command" : " -> " + command.action()));
@@ -716,14 +730,15 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         switch (selection.getState()) {
             case IDLE -> startSelection();
             case COUNTDOWN -> speakCue("Wait for go.");
-            case DRAWING -> selection.finishDrawing();
+            case DRAWING, HAND_AWAY -> selection.finishDrawing();
             case PROCESSING -> speakCue("Still reading.");
         }
     }
 
     private void cancelSelection() {
         if (selection.getState() == SelectionController.State.COUNTDOWN
-                || selection.getState() == SelectionController.State.DRAWING) {
+                || selection.getState() == SelectionController.State.DRAWING
+                || selection.getState() == SelectionController.State.HAND_AWAY) {
             selection.cancel();
             setStatus("Cancelled.", false);
             speakCue("Cancelled.");
@@ -757,6 +772,10 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
                 text = "End   (space bar)";
                 color = END_COLOR;
             }
+            case HAND_AWAY -> {
+                text = "Hand away...";
+                color = WAIT_COLOR;
+            }
             default -> {
                 text = "Reading...";
                 color = Color.GRAY;
@@ -779,7 +798,9 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         hush();
         clearChoices();
         selection.start(true);
-        setStatus("Get ready... press the space bar" + (voiceListening ? " or say \"end\"" : "") + " when you're done.", false);
+        setStatus(selection.isEndsByItself()
+                ? "Get ready... hold your finger under a word, or circle some text."
+                : "Get ready... press the space bar" + (voiceListening ? " or say \"end\"" : "") + " when you're done.", false);
         updateStartButton();
     }
 
@@ -813,16 +834,26 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     //   whole view: everything
     private List<TextReader.WordBox> readSelection(SelectionController.Selection sel) throws TesseractException {
         Rectangle box = sel.box();
-        List<TextReader.WordBox> inBox = new ArrayList<>();
-        for (TextReader.WordBox w : readPicture(sel.crop())) {
-            inBox.add(TextReader.shift(w, box.x, box.y));
+        // circled: read a bit more than the box and pick after, words cut in half at the edge come out wrong
+        Rectangle area = new Rectangle(box);
+        if (sel.kind() == SelectionController.Kind.CIRCLED) {
+            area.grow(Math.max(60, box.width * 35 / 100), Math.max(30, box.height * 15 / 100));
+            area = area.intersection(new Rectangle(0, 0, sel.frame().getWidth(), sel.frame().getHeight()));
         }
-        logWords("ocr words", inBox);
+        List<TextReader.WordBox> found = new ArrayList<>();
+        for (TextReader.WordBox w : readPicture(sel.frame().getSubimage(area.x, area.y, area.width, area.height))) {
+            found.add(TextReader.shift(w, area.x, area.y));
+        }
+        logWords("ocr words", found);
         if (sel.kind() == SelectionController.Kind.WHOLE_VIEW) {
-            return inBox;
+            return found;
         }
-        if (!inBox.isEmpty()) {
-            return sel.pointed() ? List.of(TextReader.nearestWord(inBox, sel.targetInFrame())) : inBox;
+        if (sel.pointed() && !found.isEmpty()) {
+            return List.of(TextReader.nearestWord(found, sel.targetInFrame()));
+        }
+        List<TextReader.WordBox> circled = TextReader.circledWords(found, box);
+        if (!circled.isEmpty()) {
+            return circled;
         }
         SwingUtilities.invokeLater(() -> setStatus("Nothing there - looking at the whole picture...", false));
         List<TextReader.WordBox> all = readPicture(sel.frame());
@@ -835,13 +866,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         }
         Rectangle near = new Rectangle(box);
         near.grow(box.width / 2, box.height / 2);
-        List<TextReader.WordBox> close = new ArrayList<>();
-        for (TextReader.WordBox w : all) {
-            if (near.contains(new Point((int) w.box().getCenterX(), (int) w.box().getCenterY()))) {
-                close.add(w);
-            }
-        }
-        return close;
+        return TextReader.circledWords(all, near);
     }
 
     // better reader first, tesseract if its not installed or broke
@@ -886,6 +911,20 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     }
 
     @Override
+    public void onHandAwayPlease() {
+        if (readAloudBox.isSelected()) {
+            Sounds.gotIt();
+        }
+        speakCue("Got it. Hand away.");
+        setStatus("Got it! Take your hand away so I can see the text.", false);
+    }
+
+    @Override
+    public void onFinishedByItself(String why) {
+        AppLog.info("drawing done: " + why);
+    }
+
+    @Override
     public void onHandFound() {
         if (readAloudBox.isSelected()) {
             Sounds.handFound();
@@ -911,18 +950,28 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         }
         selection.setHighlights(boxes);
         if (found.isEmpty()) {
-            showError(sel.kind() == SelectionController.Kind.WHOLE_VIEW
+            boolean whole = sel.kind() == SelectionController.Kind.WHOLE_VIEW;
+            // short out loud, the long one took 9 s and nobody could say "start" that long (12/27)
+            showError(whole
                     ? "I couldn't see your hand, and found no words in the picture. "
                     + "Hold the text closer to the camera, with good light."
                     : "No words found there. Print or clear handwriting works, joined up writing and logos are hard. "
-                    + "Hold the text closer, with good light, and try again.");
+                    + "Hold the text closer, with good light, and try again.",
+                    whole ? "I see no hand and no words. Hold the page closer." : "No words there. Hold the page closer.");
             return;
+        }
+        if (sel.kind() == SelectionController.Kind.CIRCLED) {
+            // green box + small picture = what was really read, not the wobbly circle
+            BufferedImage frame = sel.frame();
+            Rectangle text = TextReader.around(found, 8, frame.getWidth(), frame.getHeight());
+            selection.setLastBox(text);
+            showCropPreview(frame.getSubimage(text.x, text.y, text.width, text.height));
         }
         String text = TextReader.joinText(found);
         AppLog.info("read out: \"" + text + "\"");
         currentDefinition = null;
         saveButton.setEnabled(false);
-        speak(Narration.reading(words));
+        speakResult(Narration.reading(words));
         if (words.size() == 1) {
             clearChoices();
             setStatus("Read: \"" + text + "\"" + backupNote(), false);
@@ -1139,6 +1188,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         selection.setCountdownSeconds((Integer) countdownSpinner.getValue());
         selection.setDrawingSeconds((Integer) drawingSpinner.getValue());
         selection.setGestureEnabled(gestureBox.isSelected());
+        selection.setEndsByItself(endsByItselfBox.isSelected());
         if (voiceWanted) {
             updateVoice();
         }
@@ -1146,6 +1196,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         p.setProperty("countdownSeconds", countdownSpinner.getValue().toString());
         p.setProperty("drawingSeconds", drawingSpinner.getValue().toString());
         p.setProperty("gestureEnabled", Boolean.toString(gestureBox.isSelected()));
+        p.setProperty("endsByItself", Boolean.toString(endsByItselfBox.isSelected()));
         p.setProperty("voiceCommands", Boolean.toString(voiceCommandsBox.isSelected()));
         p.setProperty("readAloud", Boolean.toString(readAloudBox.isSelected()));
         p.setProperty("readMeaning", Boolean.toString(readMeaningBox.isSelected()));
@@ -1174,6 +1225,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         countdownSpinner.setValue(parseInt(p.getProperty("countdownSeconds"), 3, 1, 60));
         drawingSpinner.setValue(parseInt(p.getProperty("drawingSeconds"), 3, 1, 15));
         gestureBox.setSelected(Boolean.parseBoolean(p.getProperty("gestureEnabled", "true")));
+        endsByItselfBox.setSelected(Boolean.parseBoolean(p.getProperty("endsByItself", "true")));
         // voice on by default: someone who cant see the screen cant find the setting
         voiceCommandsBox.setSelected(Boolean.parseBoolean(p.getProperty("voiceCommands", "true")));
         readAloudBox.setSelected(Boolean.parseBoolean(p.getProperty("readAloud", "true")));
@@ -1185,6 +1237,7 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
         selection.setCountdownSeconds((Integer) countdownSpinner.getValue());
         selection.setDrawingSeconds((Integer) drawingSpinner.getValue());
         selection.setGestureEnabled(gestureBox.isSelected());
+        selection.setEndsByItself(endsByItselfBox.isSelected());
     }
 
     private static int parseInt(String s, int fallback, int min, int max) {
@@ -1198,16 +1251,25 @@ public class AppWindow extends JFrame implements SelectionController.Listener, P
     // =================================================================== helpers
 
     private void setStatus(String text, boolean error) {
+        setStatus(text, error, text);
+    }
+
+    // spoken = short version for reading out
+    private void setStatus(String text, boolean error, String spoken) {
         if (error) {
             AppLog.warn(text); // every error the user sees goes in the log too
-            speak(text);       // and gets read out, cant see red text if you cant see
+            speak(spoken);     // and gets read out, cant see red text if you cant see
         }
-        statusLabel.setText("<html><div style='width:300px'>" + escapeHtml(text) + "</div></html>");
+        statusLabel.setText("<html><div style='width:230px'>" + escapeHtml(text) + "</div></html>");
         statusLabel.setForeground(error ? ERROR_COLOR : OK_COLOR);
     }
 
     private void showError(String message) {
-        setStatus(message, true);
+        showError(message, message);
+    }
+
+    private void showError(String message, String spoken) {
+        setStatus(message, true, spoken);
         if (currentDefinition == null) {
             wordLabel.setText("Hmm...");
             posLabel.setText(" ");

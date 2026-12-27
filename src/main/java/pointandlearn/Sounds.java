@@ -31,6 +31,11 @@ public final class Sounds {
         play(90, 440, 300);
     }
 
+    // 3 quick ones going up = got the circle
+    public static void gotIt() {
+        play(60, 660, 880, 1320);
+    }
+
     private static void play(int msEach, int... freqs) {
         if (broken) {
             return;

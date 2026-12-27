@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 public class PythonBridge implements AutoCloseable {
 
     public static final int SMOOTHING_WINDOW = 5;
+    private static final double JUMP = 200; // px between 2 frames, no finger is that fast
 
     // runs on reader thread NOT swing thread
     public interface Listener {
@@ -38,6 +39,7 @@ public class PythonBridge implements AutoCloseable {
         String message;
         @SerializedName("hand_found")
         boolean handFound;
+        Boolean drawing; // null = helper didnt say, then any hand counts
         double[] tip;
         double[] knuckle;
         double[][] landmarks;
@@ -52,6 +54,7 @@ public class PythonBridge implements AutoCloseable {
     private final Listener listener;
     private final Gson gson = new Gson();
     private final ArrayDeque<Point> recentTips = new ArrayDeque<>();
+    private boolean wasDrawing = true;
 
     private volatile Process process;
     private volatile boolean running;
@@ -193,7 +196,14 @@ public class PythonBridge implements AutoCloseable {
             recentTips.clear(); // dont avg old hand into new one
             return PointResult.noHand();
         }
-        recentTips.addLast(new Point((int) Math.round(msg.tip[0]), (int) Math.round(msg.tip[1])));
+        boolean drawing = msg.drawing == null || msg.drawing;
+        Point tip = new Point((int) Math.round(msg.tip[0]), (int) Math.round(msg.tip[1]));
+        // other hand now, or it jumped = start over, or the avg draws a line between the 2 spots
+        if (drawing != wasDrawing || !recentTips.isEmpty() && recentTips.getLast().distance(tip) > JUMP) {
+            recentTips.clear();
+        }
+        wasDrawing = drawing;
+        recentTips.addLast(tip);
         while (recentTips.size() > SMOOTHING_WINDOW) {
             recentTips.removeFirst();
         }
@@ -214,7 +224,7 @@ public class PythonBridge implements AutoCloseable {
                 landmarks.add(new Point((int) Math.round(lm[0]), (int) Math.round(lm[1])));
             }
         }
-        return new PointResult(x, y, true, knuckle, List.copyOf(landmarks));
+        return new PointResult(x, y, true, drawing, knuckle, List.copyOf(landmarks));
     }
 
     // env var, then venv, then python on PATH

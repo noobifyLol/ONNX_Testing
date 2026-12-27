@@ -4,7 +4,7 @@ java writes 1 json line per picture to stdin, gets 1 json line back (OcrBridge.j
 
     in:  {"id": 1, "image": "<base64 png/jpg>"}
     out: {"type": "words", "id": 1, "ms": 210,
-          "words": [{"text": "CAT", "x": 10, "y": 20, "w": 90, "h": 40, "confidence": 98.1}]}
+          "words": [{"text": "CAT", "x": 10, "y": 20, "w": 90, "h": 40, "confidence": 98.1, "line": 0}]}
 
 status/errors = {"type": "ready" | "error", "message": "..."}
 model = PP-OCRv6 small thru rapidocr (runs on onnxruntime), comes inside the pip package
@@ -86,13 +86,13 @@ def ink_lines(flat):
     return [(a, b, c - a, d - b) for a, b, c, d in lines if c - a >= 12]
 
 
-def split_words(text, x, y, w, h, score):
+def split_words(text, x, y, w, h, score, line):
     """1 line -> its words, boxes by letter count (close enough for picking the nearest word)"""
     out = []
     for m in re.finditer(r"\S+", text):
         out.append({"text": m.group(), "x": int(x + w * m.start() / len(text)), "y": int(y),
                     "w": int(np.ceil(w * len(m.group()) / len(text))), "h": int(np.ceil(h)),
-                    "confidence": round(100.0 * score, 1)})
+                    "confidence": round(100.0 * score, 1), "line": line})
     return out
 
 
@@ -158,7 +158,7 @@ class Reader:
             words = lines[i] if i < len(lines) else None
             # 1 empty line = rapidocr skips the word boxes for all of them, so cut it up ourselves
             if not isinstance(words, (tuple, list)) or any(wd[2] is None for wd in words):
-                out += split_words(text, x, y, w, h, float(r.scores[i]))
+                out += split_words(text, x, y, w, h, float(r.scores[i]), i)
                 continue
             for word, score, box in words:
                 if word.strip():
@@ -166,7 +166,7 @@ class Reader:
                     x, y = b.min(axis=0)
                     w, h = b.max(axis=0) - (x, y)
                     out.append({"text": word, "x": int(x), "y": int(y), "w": int(np.ceil(w)),
-                                "h": int(np.ceil(h)), "confidence": round(100.0 * float(score), 1)})
+                                "h": int(np.ceil(h)), "confidence": round(100.0 * float(score), 1), "line": i})
         return out
 
     def find_small(self, bgr, side):
@@ -179,7 +179,7 @@ class Reader:
                 w[k] = int(round(w[k] / f))
         return words
 
-    def read_line(self, flat, box):
+    def read_line(self, flat, box, line):
         """1 cut out line, model only reads it"""
         x, y, w, h = box
         p = max(4, int(0.2 * h))
@@ -188,13 +188,13 @@ class Reader:
         r = self.engine(cv2.cvtColor(cut, cv2.COLOR_GRAY2BGR), use_det=False, use_cls=False)
         if not r.txts or not r.txts[0].strip():
             return []
-        return split_words(r.txts[0], x, y, w, h, float(r.scores[0]))
+        return split_words(r.txts[0], x, y, w, h, float(r.scores[0]), line)
 
     def passes(self, bgr):
         flat = flatten(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
         ink = []
-        for box in ink_lines(flat)[:12]:
-            ink += self.read_line(flat, box)
+        for i, box in enumerate(ink_lines(flat)[:12]):
+            ink += self.read_line(flat, box, i)
         return {
             "raw": self.find_and_read(bgr),
             "flat": self.find_small(cv2.cvtColor(flat, cv2.COLOR_GRAY2BGR), FLAT_SIDE),

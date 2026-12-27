@@ -48,6 +48,7 @@ public class OcrBridge implements AutoCloseable {
         int w;
         int h;
         float confidence;
+        int line = -1;
     }
 
     private final File projectDir;
@@ -122,7 +123,7 @@ public class OcrBridge implements AutoCloseable {
         List<TextReader.WordBox> out = new ArrayList<>();
         if (msg.words != null) {
             for (OcrWord w : msg.words) {
-                out.add(new TextReader.WordBox(w.text, new Rectangle(w.x, w.y, w.w, w.h), w.confidence));
+                out.add(new TextReader.WordBox(w.text, new Rectangle(w.x, w.y, w.w, w.h), w.confidence, w.line));
             }
         }
         return TextReader.filterWords(out);
