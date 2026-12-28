@@ -94,6 +94,8 @@ public class SelectionController {
     public static final double CLOSED_MIN_SIZE = 0.12;
     // ending by itself
     public static final long REST_DONE_MS = 1500;      // finger held still
+    // it was there before "go" and never moved: maybe its the hand holding the thing, the other one needs time
+    public static final long REST_FROM_START_MS = 3000;
     public static final long LOOP_DONE_MS = 700;       // after the circle closed
     private static final long POINT_AFTER_CIRCLE_MS = 1000;
     public static final long HAND_GONE_MS = 1500;      // drew something, then the hand went away
@@ -130,6 +132,7 @@ public class SelectionController {
     private boolean gestureWaitsForEnd;   // voice on: a gesture start waits for "end" too
     private boolean endsByItself = true;
     private long loopClosedAt = -1;
+    private int trailHand;                // which hand drew the trail
     private double restProgress;          // 0-1, how long the finger has been still (for the ring)
     private Shape waitingShape;           // HAND_AWAY: what they circled
     private Rectangle waitingBox;
@@ -240,6 +243,12 @@ public class SelectionController {
             trackHand(point.drawing());
         }
         if (state == State.DRAWING && point.drawing()) {
+            if (point.hand() != trailHand) { // another hand took over, the old line isnt part of it (12/27)
+                trail.clear();
+                trailTimes.clear();
+                loopClosedAt = -1;
+                trailHand = point.hand();
+            }
             trail.add(new Point(point.x(), point.y()));
             trailTimes.add(System.currentTimeMillis());
         } else if (state == State.IDLE && gestureEnabled) {
@@ -311,14 +320,19 @@ public class SelectionController {
         int w = latestFrame.getWidth();
         long still = restingTime(trail, trailTimes, DWELL_RADIUS * w);
         long unseen = now - trailTimes.get(trailTimes.size() - 1);
-        restProgress = unseen > HAND_LOST_MS || still < DWELL_MS ? 0 : Math.min(1, still / (double) REST_DONE_MS);
+        long enough = REST_DONE_MS;
+        if (trailTimes.get(0) - phaseStart < DWELL_MS
+                && still == trailTimes.get(trailTimes.size() - 1) - trailTimes.get(0)) {
+            enough = REST_FROM_START_MS;
+        }
+        restProgress = unseen > HAND_LOST_MS || still < DWELL_MS ? 0 : Math.min(1, still / (double) enough);
         if (loopClosedAt < 0 && isClosedCircle(trail, w)) {
             loopClosedAt = now;
         }
         if (loopClosedAt >= 0 && now - loopClosedAt >= LOOP_DONE_MS) {
             return "circle closed";
         }
-        if (still >= REST_DONE_MS) {
+        if (still >= enough) {
             return "finger held still";
         }
         // only a tiny bit drawn so far = the camera lost the hand for a moment, give it time to come back

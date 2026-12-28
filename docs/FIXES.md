@@ -47,7 +47,7 @@ left to press End, and reaching for it added a stray line to the drawing.
 | Reason | Rule |
 |---|---|
 | circle closed | the best loop is closed and at least 12% of the frame wide; ends 0.7 s later |
-| finger held still | the fingertip stayed within 4% of the frame width for 1.5 s (a ring fills up around it) |
+| finger held still | the fingertip stayed within 4% of the frame width for 1.5 s (a ring fills up around it). 3 s if it was already there at "go" and never moved, since that may be the hand holding the object |
 | hand went away | no drawing hand for 1.5 s, and a circle, a rest or a real stroke was drawn (otherwise 5 s) |
 | no hand seen | no drawing hand in the first 8 s: read the whole picture |
 
@@ -285,11 +285,15 @@ followed the holding hand. `HandTracker` in `app.py` now:
    to the camera is still found;
 3. scores each hand with `pointing_finger()`: a drawing hand has a straight index (or
    middle) finger that reaches out of the palm, a holding hand has curled fingers;
-4. lets a hand draw only after it has pointed for several frames, and stays with it
-   until it clearly stops pointing.
+4. lets a hand draw only after it has pointed for several frames. A hand wrapped around
+   a can also has a straight index finger, so the ring and little finger must be curled in
+   (`curled_fingers()`), or the hand must be moving;
+5. stays with that hand until it clearly stops pointing, unless it sits still while
+   another hand points and moves. Then the other hand takes over (`pick()`).
 
-Each frame message has `"drawing": true` or `false`. Only a drawing hand adds to the
-trail. The holding hand is shown as a thin gray skeleton. On the frames of the user's
+Each frame message has `"drawing": true` or `false`, and `"hand"`, the number of the hand
+that draws. Only a drawing hand adds to the trail. When the number changes,
+`SelectionController` drops the trail of the previous hand. The holding hand is shown as a thin gray skeleton. On the frames of the user's
 recording, frames where the holding hand drew went from 83 of 135 to 0.
 
 The first version of this slowed the camera to 11 frames per second in a live test, because
@@ -339,7 +343,7 @@ encryption, and other core behavior. Run them from the project directory with:
 .\gradlew.bat test
 ```
 
-On the laptop (12/27/26) all 51 tests pass, including the handwriting test that needs
+On the laptop (12/27/26) all 52 tests pass, including the handwriting test that needs
 `rapidocr`. The user's screen recording was also played
 through the real `app.py` and the real window, pressing only Start: both drawings ended
 by themselves and their boxes were on the page. The Tesseract backup could not read the

@@ -264,14 +264,15 @@ tall or less. [docs/FIXES.md](docs/FIXES.md) explains every fix, and
 Every frame, `vision_tracker/app.py` prints one line:
 
 ```json
-{"type":"frame","hand_found":true,"drawing":true,"tip":[412.3,198.0],"knuckle":[398.1,260.4],
+{"type":"frame","hand_found":true,"drawing":true,"hand":3,"tip":[412.3,198.0],"knuckle":[398.1,260.4],
  "landmarks":[[x,y], ... 21 points],"width":640,"height":480,"fps":29.1,
  "frame":"<base64 JPEG>"}
 ```
 
 `tip` is landmark 8 (index fingertip) and `knuckle` is landmark 5 (index knuckle), both
 in frame pixels. When no hand is found these are `null`. `drawing` is false for a hand
-that doesn't point, like the one holding the page. Problems arrive as
+that doesn't point, like the one holding the page. `hand` is the number of the hand that
+draws, a new number means another hand took over (0 = none). Problems arrive as
 `{"type":"error","message":"..."}` and are shown in the app. Debug output goes to stderr,
 which Java prints to the console.
 

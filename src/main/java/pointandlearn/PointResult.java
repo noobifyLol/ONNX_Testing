@@ -7,7 +7,13 @@ import java.util.List;
 // x y = smoothed fingertip (frame px), holding = hand in view + tracked
 // drawing = that hand is pointing. false = its the one holding the page, or a fist (12/27 video)
 // knuckle null if no hand, landmarks = all 21 pts for skeleton
-public record PointResult(int x, int y, boolean holding, boolean drawing, Point knuckle, List<Point> landmarks) {
+// hand = number of the drawing hand, other number = another hand draws now. 0 = dont know
+public record PointResult(int x, int y, boolean holding, boolean drawing, Point knuckle, List<Point> landmarks,
+                          int hand) {
+
+    public PointResult(int x, int y, boolean holding, boolean drawing, Point knuckle, List<Point> landmarks) {
+        this(x, y, holding, drawing, knuckle, landmarks, 0);
+    }
 
     public PointResult(int x, int y, boolean holding, Point knuckle, List<Point> landmarks) {
         this(x, y, holding, holding, knuckle, landmarks);

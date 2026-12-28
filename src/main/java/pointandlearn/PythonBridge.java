@@ -40,6 +40,7 @@ public class PythonBridge implements AutoCloseable {
         @SerializedName("hand_found")
         boolean handFound;
         Boolean drawing; // null = helper didnt say, then any hand counts
+        int hand;        // number of the drawing hand
         double[] tip;
         double[] knuckle;
         double[][] landmarks;
@@ -55,6 +56,7 @@ public class PythonBridge implements AutoCloseable {
     private final Gson gson = new Gson();
     private final ArrayDeque<Point> recentTips = new ArrayDeque<>();
     private boolean wasDrawing = true;
+    private int lastHand;
 
     private volatile Process process;
     private volatile boolean running;
@@ -199,10 +201,11 @@ public class PythonBridge implements AutoCloseable {
         boolean drawing = msg.drawing == null || msg.drawing;
         Point tip = new Point((int) Math.round(msg.tip[0]), (int) Math.round(msg.tip[1]));
         // other hand now, or it jumped = start over, or the avg draws a line between the 2 spots
-        if (drawing != wasDrawing || !recentTips.isEmpty() && recentTips.getLast().distance(tip) > JUMP) {
+        if (drawing != wasDrawing || msg.hand != lastHand || !recentTips.isEmpty() && recentTips.getLast().distance(tip) > JUMP) {
             recentTips.clear();
         }
         wasDrawing = drawing;
+        lastHand = msg.hand;
         recentTips.addLast(tip);
         while (recentTips.size() > SMOOTHING_WINDOW) {
             recentTips.removeFirst();
@@ -224,7 +227,7 @@ public class PythonBridge implements AutoCloseable {
                 landmarks.add(new Point((int) Math.round(lm[0]), (int) Math.round(lm[1])));
             }
         }
-        return new PointResult(x, y, true, drawing, knuckle, List.copyOf(landmarks));
+        return new PointResult(x, y, true, drawing, knuckle, List.copyOf(landmarks), msg.hand);
     }
 
     // env var, then venv, then python on PATH

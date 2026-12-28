@@ -28,6 +28,7 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -48,6 +49,10 @@ PALM_SCORE = 0.35       # low on purpose, the landmark model checks them after
 NEW_HAND_SCORE = 0.6    # landmark score to start following a hand
 START_DRAWING = 0.5     # pointing score to become the drawing hand
 STOP_DRAWING = 0.2      # and to stop being it (lower = doesnt flicker)
+CURLED = 0.7            # ring + pinky reach this far (in palm lengths) = curled in, thats pointing
+STRETCHED = 1.0         # this far = the whole hand is flat on something, like a can (12/27)
+STILL = 0.03            # fingertip moved less than this in the last 12 frames (parts of the picture width)
+MOVING = 0.05           # and more than this = moving
 SURE_FRAMES = 3         # has to look like pointing this many frames first
 SURE_FRAMES_SMALL = 7   # small ones need more proof (often just fingertips on the page edge)
 SMALL_HAND = 0.25       # parts of the picture width
@@ -271,10 +276,24 @@ def pointing_finger(pts, score=1.0):
     return index, INDEX_TIP
 
 
+def curled_fingers(pts):
+    """are ring + pinky curled in? 1 = yes, 0 = stretched out. a hand around a can has a straight index
+    finger too, but then its all of them (12/27). only checked to start drawing: in the middle of it the
+    model is often wrong about these 2 (close hand, blurry) and the line would break off"""
+    palm = max(float(np.linalg.norm(pts[9] - pts[0])), 1.0)
+    middle = pts[[0, 5, 9, 13, 17]].mean(axis=0)
+    reach = max(float(np.linalg.norm(pts[tip] - middle)) for tip in (16, 20)) / palm
+    return min(max((STRETCHED - reach) / (STRETCHED - CURLED), 0.0), 1.0)
+
+
 class Hand:
     """1 hand we follow from frame to frame"""
+    count = 0
 
     def __init__(self, pts, score):
+        Hand.count += 1
+        self.id = Hand.count
+        self.tips = deque(maxlen=12)
         self.pointing = 0.0  # average of the last few frames, 1 weird frame doesnt matter
         self.frames = 0
         self.misses = 0
@@ -287,9 +306,16 @@ class Hand:
         self.size = self.region[2]
         self.now, self.finger = pointing_finger(pts, score)
         self.tip = pts[self.finger]
+        self.tips.append(self.tip)
+        curled = curled_fingers(pts)
         self.pointing = self.now if self.frames == 0 else 0.7 * self.pointing + 0.3 * self.now
+        self.curled = curled if self.frames == 0 else 0.7 * self.curled + 0.3 * curled
         self.frames += 1
         self.misses = 0
+
+    def moved(self):
+        """how far the fingertip went in the last frames, px"""
+        return float(np.ptp(np.array(self.tips), axis=0).max())
 
     def same_place(self, cx, cy, size):
         return math.hypot(self.region[0] - cx, self.region[1] - cy) < 0.3 * min(self.size, size)
@@ -313,6 +339,7 @@ class HandTracker:
     def reset(self):
         self.hands = []
         self.drawer = None  # the hand that draws
+        self.last = None    # the one that drew before, so we know if its still the same
         self.looks = 0
         self.since_look = 0
         self.search = None  # palm search running in the background, its picture, where the part starts
@@ -403,7 +430,8 @@ class HandTracker:
         better_fit = d.same_hand(new) and new.size > 1.3 * d.size
         if found_again or better_fit:
             self.hands.remove(d)
-            self.drawer = new
+            new.id = d.id
+            self.drawer = self.last = new
 
     def drop_doubles(self):
         """2 boxes ended up on the same hand = keep 1"""
@@ -416,11 +444,24 @@ class HandTracker:
             self.drawer = None
 
     def pick(self, width):
-        if self.drawer is not None and self.drawer.pointing >= STOP_DRAWING:
-            return  # stay on the same hand
+        d = self.drawer
+        # a hand that moves can start w/o curled fingers, the one holding something sits still
         ready = [k for k in self.hands if k.pointing >= START_DRAWING and k.misses == 0
+                 and (k.curled >= 0.5 or k.moved() > MOVING * width)
                  and k.frames >= (SURE_FRAMES if k.size > SMALL_HAND * width else SURE_FRAMES_SMALL)]
-        self.drawer = max(ready, key=lambda k: k.pointing * k.size) if ready else None
+        if d is not None and d.pointing >= STOP_DRAWING:
+            # stay on the same hand. but if it just sits there (holds something) and another one
+            # points and moves, that one draws. it used to be stuck on the holding hand (12/27)
+            ready = [k for k in ready if k is not d and d.moved() < STILL * width and k.moved() > MOVING * width]
+            if not ready:
+                return
+        self.drawer = new = max(ready, key=lambda k: k.pointing * k.size) if ready else None
+        if new is None:
+            return
+        last = self.last
+        if last is not None and last not in self.hands and np.linalg.norm(new.tip - last.tip) < 0.4 * width:
+            new.id = last.id  # lost it for a moment, still the same hand. java keeps the line it drew
+        self.last = new
 
 
 # --------------------------------------------------------------------------- #
@@ -485,14 +526,15 @@ class FakeSource:
 # --------------------------------------------------------------------------- #
 # Main loop
 # --------------------------------------------------------------------------- #
-def build_message(frame, landmarks, tip, fps, quality):
-    """tip = fingertip thats drawing, None = no hand or not a drawing one"""
+def build_message(frame, landmarks, tip, fps, quality, hand=0):
+    """tip = fingertip thats drawing, None = no hand or not a drawing one. hand = number of that hand"""
     h, w = frame.shape[:2]
     ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     msg = {
         "type": "frame",
         "hand_found": landmarks is not None,
         "drawing": tip is not None,
+        "hand": hand,
         "tip": None,
         "knuckle": None,
         "landmarks": None,
@@ -559,12 +601,14 @@ def main():
             failures = 0
 
             landmarks = tip = None
+            hand = 0
             if args.fake:
                 landmarks = source.landmarks()
                 tip = landmarks[INDEX_TIP]
             elif tracker is not None:
                 try:
                     landmarks, tip = tracker.process(frame)
+                    hand = tracker.drawer.id if tip is not None else 0
                 except Exception as exc:
                     log(f"tracking error: {exc!r}")
                     tracker.reset()
@@ -573,7 +617,7 @@ def main():
             fps = 0.9 * fps + 0.1 * (1.0 / max(now - last, 1e-3))
             last = now
 
-            emit(build_message(frame, landmarks, tip, fps, args.quality))
+            emit(build_message(frame, landmarks, tip, fps, args.quality, hand))
             frames += 1
             if args.max_frames and frames >= args.max_frames:
                 return 0

@@ -893,7 +893,52 @@ it finds the hand about as well as before: right finger in the super close try 4
 
 2 things went wrong on the way: checking a found hand only on the newest picture lost fast hands, and checking it on both let a bad fit draw too soon (18 wrong frames). now it checks both but counts it once
 
-still open: not tried live w/ a real hand yet
+live (8th test): 19 fps in the screenshot, better than 11 but not 30. measured after it, laptop on battery: cpu runs at about half speed and drawing gets ~16 fps, old and new version the same. plug it in for the smooth version
+
+---
+
+## 12/27/26 - 8th laptop test, stuck on the hand that holds the can
+
+what happened: the hand around the can counts as the drawing hand (yellow dot) and stays it, the other hand cant draw any more. it circled/pointed at the ceiling and read "Jnur" (face covered):
+
+![the hand on the can is the drawing hand](images/2026-12-27-stuck-on-can-hand.jpg)
+
+log:
+```
+drawing done: finger held still
+selection pointed, box 210,7 564x180 of 1280x720
+whole picture: [Jnur(61), mocha(100), milk(100), shake(100)]
+```
+5 of the 10 tries ended w/ "finger held still"
+
+why (all 3 my code):
+- a hand flat around a can has a straight index finger that reaches out, so it scored 0.67 = pointing. but then ALL fingers are straight. ring finger reach: 0.3 palm lengths when pointing, 1.0-1.3 on the can
+- the 1st hand that points kept the job as long as it looked like pointing, no matter what the other one did
+- a hand that holds something is still, so after 1.5 s it was "finger held still" and over, before the other hand even got there
+
+fix:
+- to start drawing the ring + pinky finger have to be curled in, or the hand has to move (`curled_fingers` in `app.py`)
+- if the drawing hand sits still and another one points and moves, that one takes over (`pick`)
+- every hand has a number now (`"hand"` in the json). new number = java throws away the line from the old hand. same number if it only lost the hand for a moment
+- finger there since before "go" and never moved: has to rest 3 s instead of 1.5 s, so the other hand has time
+
+tested:
+
+| | before | now |
+|---|---|---|
+| can hand alone, 14 variations of the picture, 336 frames: it draws | 47 | 8 |
+| made up hands: 1 sits still, the other comes in and draws 110 frames | 0 | 100 |
+| 1st try of the 12/27 video: right / near / wrong / not seen | 85 / 4 / 0 / 25 | same |
+| 2nd try, super close, real speed on battery, 4 runs: right finger | 39% | 31% |
+
+whole app w/ the can picture as camera: no hand draws, after 8 s it reads everything: "uinu mocha milltshake mL" (mocha is right, nurri is sideways). test: `otherHandTakesOverFromTheOneHoldingTheCan`
+
+went wrong on the way: checking the curled fingers all the time broke off good lines (14 wrong frames in the 1st try), and w/o the "or it moves" part the super close hand was almost never found (10%)
+
+still open:
+- not tried live yet w/ 2 real hands
+- super close hand is still bad, now it came out as pointed instead of a circle
+- if you rest your finger on a word and then bring in another hand that points + moves, that one takes over
 
 ---
 

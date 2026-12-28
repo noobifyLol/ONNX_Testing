@@ -526,10 +526,16 @@ class CoreTest {
 
     // plays frames into the controller like the camera does
     private static List<String> play(int ms, java.util.function.IntFunction<PointResult> hand) throws Exception {
+        return play(ms, hand, new SelectionController.Selection[1]);
+    }
+
+    private static List<String> play(int ms, java.util.function.IntFunction<PointResult> hand,
+                                     SelectionController.Selection[] result) throws Exception {
         List<String> got = java.util.Collections.synchronizedList(new ArrayList<>());
         SelectionController sc = new SelectionController(new SelectionController.Listener() {
             @Override
             public void onSelectionFinished(SelectionController.Selection selection) {
+                result[0] = selection;
                 got.add(selection.kind().toString());
             }
 
@@ -574,6 +580,27 @@ class CoreTest {
     void stopsByItselfWhenTheFingerIsHeldStill() throws Exception {
         assertEquals(List.of("finger held still", "POINTED"),
                 play(4000, t -> new PointResult(640, 360, true, null, List.of())));
+    }
+
+    @Test
+    void otherHandTakesOverFromTheOneHoldingTheCan() throws Exception {
+        // 12/27 can picture: hand 1 holds the can and looks like pointing, after 2 s hand 2 draws the circle.
+        // used to end after 1.5 s ("finger held still") on the hand with the can
+        SelectionController.Selection[] result = new SelectionController.Selection[1];
+        List<String> got = play(8000, t -> {
+            if (t < 2000) {
+                return new PointResult(300, 150, true, true, null, List.of(), 1);
+            }
+            if (t > 4000) {
+                return PointResult.noHand();
+            }
+            double a = 2 * Math.PI * Math.min(1, (t - 2000) / 1200.0);
+            return new PointResult((int) (840 + 150 * Math.cos(a)), (int) (400 + 100 * Math.sin(a)), true, true, null,
+                    List.of(), 2);
+        }, result);
+        assertEquals("circle closed", got.get(0));
+        assertEquals("CIRCLED", got.get(got.size() - 1));
+        assertTrue(result[0].box().x > 600, result[0].box().toString()); // nothing from the hand with the can
     }
 
     @Test
